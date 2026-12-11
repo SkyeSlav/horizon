@@ -128,10 +128,11 @@ impl TouchButtonSpec {
         self
     }
 
-    /// Whether `key` is a token the touch layer takes as given (`key.*` or
-    /// `action:*`), rather than a key mapping id of this mod. A mapping id
-    /// that happens to look like a token (say `key.zoom`) is not one here:
-    /// the registrar and the merge check the mod's mappings first.
+    /// Whether `key` is token-shaped (`key.*` or `action:*`), rather than a
+    /// plain key mapping id of this mod. An explicit `key.keyboard.*` or
+    /// `action:*` token is taken literally by the registrar and the merge;
+    /// any other token-shaped id (say `key.zoom`) reaches a same-named
+    /// mapping first, and is only taken as given when no mapping answers.
     pub fn key_is_token(&self) -> bool {
         self.key.starts_with("key.") || self.key.starts_with("action:")
     }

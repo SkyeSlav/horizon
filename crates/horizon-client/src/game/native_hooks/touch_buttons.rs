@@ -79,6 +79,13 @@ struct MergedTouchButton<'a> {
     button: CustomButton,
 }
 
+/// Whether `key` is an explicit token the touch layer takes literally
+/// (`key.keyboard.*` or `action:*`), rather than a mapping id to resolve.
+/// The registrar resolves with the same precedence.
+fn key_is_explicit_token(key: &str) -> bool {
+    key.starts_with("key.keyboard.") || key.starts_with("action:")
+}
+
 /// The player's saved buttons first, then the mods' registered buttons in
 /// registration order, deduplicated by key token and capped at
 /// [`MAX_TOUCH_BUTTONS`], never persisted. A bare key id is resolved to the token
@@ -89,26 +96,39 @@ fn merged_touch_buttons<'a>(
     specs: &'a [(&'a str, TouchButtonSpec)],
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Vec<MergedTouchButton<'a>> {
-    let mut merged: Vec<MergedTouchButton<'a>> = owned
-        .custom_buttons
-        .iter()
-        .map(|button| MergedTouchButton {
+    let mut merged: Vec<MergedTouchButton<'a>> = Vec::new();
+    for button in &owned.custom_buttons {
+        // The player's own duplicates collapse to the first, so they cannot
+        // eat cap slots or block a mod button; the saved layout is untouched.
+        // An unassigned button fires nothing, so it never conflicts.
+        if button.key != mod_api::TOUCH_BUTTON_UNASSIGNED
+            && merged.iter().any(|entry| entry.button.key == button.key)
+        {
+            continue;
+        }
+        merged.push(MergedTouchButton {
             owner: None,
             spec: None,
             button: button.clone(),
-        })
-        .collect();
+        });
+    }
     for (owner, spec) in specs {
         if merged.len() >= MAX_TOUCH_BUTTONS {
             break;
         }
-        // Mapping-first: a bare id reaches its mapping even when it looks
-        // like a token (say `key.zoom`), and a token is only taken as given
-        // when no mapping of this mod answers for it.
-        let token = match resolve(owner, &spec.key) {
-            Some(token) => token,
-            None if spec.key_is_token() => spec.key.clone(),
-            None => continue,
+        // An explicit `key.keyboard.*` or `action:*` token is taken
+        // literally, even when this mod registered a mapping of that name.
+        // Any other id is mapping-first: a bare id reaches its mapping even
+        // when it looks like a token (say `key.zoom`), and a token-shaped id
+        // is only taken as given when no mapping answers for it.
+        let token = if key_is_explicit_token(&spec.key) {
+            spec.key.clone()
+        } else {
+            match resolve(owner, &spec.key) {
+                Some(token) => token,
+                None if spec.key_is_token() => spec.key.clone(),
+                None => continue,
+            }
         };
         // The layout's backstop: a well-shaped token that names nothing is dropped.
         if !CustomButton::valid_token(&token) {
@@ -289,6 +309,24 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_token_stays_literal_against_a_same_named_mapping() {
+        let owned = owned_with(vec![]);
+        let specs = [
+            (
+                "first",
+                TouchButtonSpec::new("jump", "key.keyboard.space", "Jump"),
+            ),
+            ("first", TouchButtonSpec::new("use", "action:key.use", "Use")),
+        ];
+        // Same-named mappings exist and would resolve elsewhere; the
+        // explicit tokens are still taken literally.
+        let merged =
+            merged_touch_buttons(&owned, &specs, |_, _| Some("key.keyboard.z".to_owned()));
+        let keys: Vec<_> = merged.iter().map(|entry| entry.button.key.as_str()).collect();
+        assert_eq!(keys, ["key.keyboard.space", "action:key.use"]);
+    }
+
+    #[test]
     fn a_button_whose_key_cannot_be_resolved_is_dropped() {
         let owned = owned_with(vec![]);
         let specs = [("first", TouchButtonSpec::new("gone", "gone", "Gone"))];
@@ -353,7 +391,10 @@ mod tests {
 
     #[test]
     fn unassigned_buttons_never_conflict() {
-        let owned = owned_with(vec![]);
+        let owned = owned_with(vec![
+            player_button(mod_api::TOUCH_BUTTON_UNASSIGNED),
+            player_button(mod_api::TOUCH_BUTTON_UNASSIGNED),
+        ]);
         let specs = [
             (
                 "first",
@@ -365,7 +406,7 @@ mod tests {
             ),
         ];
         let merged = merged_touch_buttons(&owned, &specs, resolve_known);
-        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.len(), 4);
     }
 
     #[test]
@@ -389,6 +430,33 @@ mod tests {
             .collect();
         let merged = merged_touch_buttons(&owned, &specs, |_, _| None);
         assert_eq!(merged.len(), MAX_TOUCH_BUTTONS);
+    }
+
+    #[test]
+    fn player_duplicates_collapse_before_the_cap() {
+        // 32 saved entries, 30 of them distinct: the two duplicates must not
+        // eat the cap slots a mod button needs.
+        let keys = [
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
+            "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "0", "1", "2", "3",
+        ];
+        let mut buttons: Vec<CustomButton> = keys
+            .iter()
+            .map(|key| player_button(&format!("key.keyboard.{key}")))
+            .collect();
+        buttons.push(player_button("key.keyboard.a"));
+        buttons.push(player_button("key.keyboard.b"));
+        let owned = owned_with(buttons);
+        let specs = [(
+            "first",
+            TouchButtonSpec::new("extra", "key.keyboard.f1", "Extra"),
+        )];
+        let merged = merged_touch_buttons(&owned, &specs, |_, _| None);
+        assert_eq!(merged.len(), 31);
+        assert_eq!(merged[30].owner, Some("first"));
+        assert_eq!(merged[30].button.key, "key.keyboard.f1");
+        // The saved layout itself is untouched.
+        assert_eq!(owned.custom_buttons.len(), 32);
     }
 
     #[test]
