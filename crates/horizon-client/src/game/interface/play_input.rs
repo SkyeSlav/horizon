@@ -241,6 +241,10 @@ impl Game<'_> {
                 || self.keys.held_by(
                     &[KeyCode::ShiftLeft, KeyCode::ControlLeft][slot],
                     Source::Mod,
+                )
+                || self.keys.held_by(
+                    &[KeyCode::ShiftLeft, KeyCode::ControlLeft][slot],
+                    Source::Touch,
                 );
             if !held && !pad {
                 self.toggles.0[slot].set_down(false, needs_toggle);
@@ -260,6 +264,11 @@ impl Game<'_> {
                 !pad_latch && self.input_holds(["key.sneak", "key.sprint"][slot])
             }
             Source::Pad => self.physical_input_holds(Ok(key)),
+            // A finger letting go waits for the keyboard, the mouse and the pad alike.
+            Source::Touch => {
+                self.physical_input_holds(Ok(key))
+                    || self.input_holds(["key.sneak", "key.sprint"][slot])
+            }
             Source::Agent | Source::Mod => false,
         }
     }
@@ -270,10 +279,22 @@ impl Game<'_> {
         pressed: bool,
         repeat: bool,
     ) -> Result<()> {
+        self.mapped_key_event_from(key, pressed, repeat, Source::Keyboard)
+    }
+    /// [`Self::mapped_key_event`] from a device other than the keyboard: a
+    /// custom touch button sending `key.keyboard.*` holds as touch, so its
+    /// release cannot end a key the keyboard or pad still holds.
+    pub(super) fn mapped_key_event_from(
+        &mut self,
+        key: KeyCode,
+        pressed: bool,
+        repeat: bool,
+        source: Source,
+    ) -> Result<()> {
         for mapped in self.settings.keys.translate_all(key) {
             match mapped {
                 Ok(k) => {
-                    self.mapped_key(k, pressed, repeat, key, Source::Keyboard)?;
+                    self.mapped_key(k, pressed, repeat, key, source)?;
                 }
                 Err(button) => {
                     let action = match (pressed, repeat) {
@@ -291,7 +312,7 @@ impl Game<'_> {
                     ) {
                         if self.shared_default_acts(button, horizon_client::keybinds::key_name(key))
                         {
-                            self.mouse_mapping(button, pressed, Source::Keyboard)?;
+                            self.mouse_mapping(button, pressed, source)?;
                         }
                     } else if container_key_clones(button, action) {
                         self.inventory_pick_key();
@@ -487,6 +508,10 @@ impl Game<'_> {
         match source {
             Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
             Source::Pad => self.physical_input_holds(Err(button)),
+            // A finger letting go waits for the mouse, the keyboard and the pad alike.
+            Source::Touch => {
+                self.physical_input_holds(Err(button)) || self.input_holds(mapping)
+            }
         }
     }
 

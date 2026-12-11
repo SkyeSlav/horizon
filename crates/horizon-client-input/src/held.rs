@@ -17,6 +17,8 @@ pub enum Source {
     Agent,
     /// A mod's `set_mapping_down`.
     Mod,
+    /// An on-screen touch control or a custom touch button.
+    Touch,
 }
 
 impl Source {
@@ -26,6 +28,7 @@ impl Source {
             Source::Pad => 2,
             Source::Agent => 4,
             Source::Mod => 8,
+            Source::Touch => 16,
         }
     }
 }
@@ -162,6 +165,17 @@ mod tests {
         assert!(keys.release_source(Source::Pad).is_empty());
         assert_eq!(keys.release_source(Source::Agent), vec![KeyCode::KeyW]);
         assert!(!keys.held(Action::Forward));
+    }
+
+    #[test]
+    fn a_finger_and_a_pad_hold_a_key_separately() {
+        let mut keys = HeldKeys::default();
+        assert!(keys.press(KeyCode::Space, Source::Touch));
+        assert!(!keys.press(KeyCode::Space, Source::Pad));
+        assert!(!keys.release(&KeyCode::Space, Source::Touch));
+        assert!(keys.held(Action::Jump));
+        assert!(keys.release_source(Source::Pad).contains(&KeyCode::Space));
+        assert!(keys.is_empty());
     }
 
     #[test]
