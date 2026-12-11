@@ -57,7 +57,8 @@ pub trait ClientInputClientHost {
     #[access(ClientSetup)]
     fn set_keybind(&mut self, owner: &str, id: &str, key: &str, modifiers: u32) -> bool;
     /// Side: client.
-    /// The touch layout mode the player saved, if the game loaded one.
+    /// The touch layout mode the player saved; the game always loads one,
+    /// defaulting when no file exists.
     #[access(ClientSetup)]
     fn touch_mode(&self) -> Option<TouchMode>;
     /// Side: client.

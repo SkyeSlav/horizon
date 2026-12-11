@@ -13,6 +13,7 @@ pub const TOUCH_BUTTON_UNASSIGNED: &str = "key.keyboard.unknown";
 /// The touch layout mode the player saved: which placements of a button apply.
 /// Mirrors the render crate's `touch::layout::Mode`, in the same order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub enum TouchMode {
     /// A joystick moves; attack and use act on the crosshair.
@@ -128,7 +129,9 @@ impl TouchButtonSpec {
     }
 
     /// Whether `key` is a token the touch layer takes as given (`key.*` or
-    /// `action:*`), rather than a key mapping id of this mod.
+    /// `action:*`), rather than a key mapping id of this mod. A mapping id
+    /// that happens to look like a token (say `key.zoom`) is not one here:
+    /// the registrar and the merge check the mod's mappings first.
     pub fn key_is_token(&self) -> bool {
         self.key.starts_with("key.") || self.key.starts_with("action:")
     }
