@@ -95,9 +95,11 @@ impl Game<'_> {
                 }
                 true
             }
-            WindowEvent::MouseWheel { .. } | WindowEvent::Ime(_) | WindowEvent::DroppedFile(_) => {
-                active
-            }
+            WindowEvent::MouseWheel { .. }
+            | WindowEvent::Ime(_)
+            | WindowEvent::DroppedFile(_)
+            // Touch is swallowed like the mouse while the preview is up.
+            | WindowEvent::Touch { .. } => active,
             _ => false,
         }
     }
@@ -127,6 +129,7 @@ fn is_input(event: &WindowEvent) -> bool {
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::CursorMoved { .. }
             | WindowEvent::Ime(_)
+            | WindowEvent::Touch { .. }
     )
 }
 
@@ -134,6 +137,9 @@ fn input_release(event: &WindowEvent) -> bool {
     match event {
         WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Released,
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Released,
+        WindowEvent::Touch(touch) => {
+            matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+        }
         _ => false,
     }
 }
@@ -203,6 +209,8 @@ fn at_unclaimed(
             state: ElementState::Pressed,
             ..
         } => Unclaimed::Claims,
+        // A finger landing is the Android equivalent of the claiming click.
+        WindowEvent::Touch(touch) if touch.phase == TouchPhase::Started => Unclaimed::Claims,
         WindowEvent::CursorMoved { .. } => Unclaimed::Passes,
         WindowEvent::Focused(_) => Unclaimed::Dropped,
         _ if is_input(event) => Unclaimed::Dropped,
@@ -262,6 +270,7 @@ impl Game<'_> {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::Ime(_)
+                | WindowEvent::Touch { .. }
         );
         self.with_user_input(input, |game| {
             game.handle_window_event_as(event_loop, id, event, origin);
@@ -323,6 +332,39 @@ impl Game<'_> {
         }
         if self.loading_overlay_preview_takes(&event) {
             return;
+        }
+        // Touch controls (part 11a) take the finger before the screens: menu
+        // touch is part 11b, so a screen never hears it in this cut.
+        if let WindowEvent::Touch(touch) = &event {
+            self.touch_event(touch.phase, (touch.location.x, touch.location.y), touch.id);
+            return;
+        }
+        if let WindowEvent::Focused(false) = &event {
+            // Held touch input lets go with the focus; the drain in
+            // `poll_pads` sends the releases.
+            self.touch_clear();
+        }
+        // Last device wins: a person's key or click takes over from touch.
+        // The pad's synthetic clicks are not the mouse.
+        if origin == input_trace::InputOrigin::User
+            && !self.pad_synthetic_input()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed && !event.repeat
+            ) || origin == input_trace::InputOrigin::User
+                && !self.pad_synthetic_input()
+                && matches!(
+                    &event,
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        ..
+                    }
+                )
+        {
+            horizon_client_render::android_runtime::note_input(
+                horizon_client_render::android_gamepad::InputMode::KeyboardMouse,
+            );
         }
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && let PhysicalKey::Code(key) = event.physical_key
@@ -1176,6 +1218,22 @@ mod tests {
             at_unclaimed(InputOrigin::User, true, &press),
             Unclaimed::Claims
         );
+        // A finger landing claims the window too; its lift does not.
+        for (phase, want) in [
+            (TouchPhase::Started, Unclaimed::Claims),
+            (TouchPhase::Moved, Unclaimed::Dropped),
+            (TouchPhase::Ended, Unclaimed::Dropped),
+        ] {
+            let event = WindowEvent::Touch(winit::event::Touch {
+                device_id,
+                phase,
+                location: PhysicalPosition::new(10.0, 20.0),
+                force: None,
+                id: 1,
+            });
+            assert_eq!(at_unclaimed(InputOrigin::User, true, &event), want);
+            assert!(locks_out(InputOrigin::User, true, &event));
+        }
         // The focus alone claims nothing, and the game doesn't hear of it.
         for focused in [true, false] {
             let event = WindowEvent::Focused(focused);

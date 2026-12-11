@@ -176,7 +176,9 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     error::EventLoopError,
-    event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{
+        DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
@@ -1242,6 +1244,8 @@ struct Game<'a> {
     last_input: Instant,
     /// Controllers (Horizon's own).
     pad: pad::Pads,
+    /// On-screen touch controls (Android touch input, part 11a).
+    touch: android_touch::TouchWiring,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -5193,6 +5197,7 @@ impl Game<'_> {
         self.frame_graph
             .draw(self.settings.horizon.overlay, batch, &self.gui.atlas);
         self.draw_pad_over_hud(batch);
+        self.draw_touch_controls(size, batch);
     }
     #[cfg(test)]
     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
@@ -11199,6 +11204,7 @@ impl Game<'_> {
                     if advance_frame || completed_live_frame {
                         self.extras_retry()?;
                         self.apply_mouse_look();
+                        self.apply_touch_look();
                         self.input_look(elapsed.as_secs_f32());
                         self.advance_flight();
                         self.tick_world_icon();
@@ -11667,6 +11673,7 @@ impl<'a> Game<'a> {
             previous: now,
             last_input: now,
             pad: Default::default(),
+            touch: android_touch::TouchWiring::load(),
             input_source: play_input::input_source(role),
             frames: 0,
             glint_frame: Default::default(),

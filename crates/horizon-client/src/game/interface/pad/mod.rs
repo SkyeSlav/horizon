@@ -405,10 +405,15 @@ impl Game<'_> {
             self.pad_cancel_inputs(event_loop);
         }
         self.pad.context = Some(context);
+        // Touch joins the merge below, and bypasses the controller gate: touch
+        // is not a controller, so the controller setting must not kill it.
+        let touch_active = self.touch_merges_now();
+        let touch_state = self.touch_poll_state();
         // A registered input source drives in the pad modules' place: they read no pad and act on
         // nothing, as when controllers are off, so a pad's events can't disagree with what the
         // source answers.
-        if !self.settings.controller.enabled || self.input_source.is_some() {
+        let pad_off = !self.settings.controller.enabled || self.input_source.is_some();
+        if pad_off && !touch_active {
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -421,9 +426,13 @@ impl Game<'_> {
             if !self.loading_overlay_preview_active() {
                 self.pad_menu_frame(event_loop);
             }
+            // Touch releases from a clear still land with the pad side off.
+            self.touch_drain();
             return;
         }
         let hardware = match self.pad.feed {
+            // Touch alone bypassed the gate: the pad side stays off and unread.
+            _ if pad_off => PadState::default(),
             // A scripted run leaves the person's pad at rest and unread, as the window drops
             // their keys and mouse: a read makes a newly touched pad the active one, which lets
             // go of the run's A held in a menu. A held button lets go as the run starts and is
@@ -442,13 +451,27 @@ impl Game<'_> {
         // A person's pad, for `input-log` and the repro recording; the virtual
         // pad is an agent's `pad` line and is recorded as that.
         let hardware_edges = self.pad.hardware_edges(hardware);
-        for (button, down) in hardware_edges {
+        for (button, down) in &hardware_edges {
             self.note_input(
                 super::input_trace::InputOrigin::User,
                 super::input_trace::TraceKind::Pad {
                     button: button.name().to_owned(),
-                    action: if down { "down" } else { "up" }.to_owned(),
+                    action: if *down { "down" } else { "up" }.to_owned(),
                 },
+            );
+        }
+        // A pad used while touch is in charge takes over (last device wins);
+        // this poll's touch state still merges, the next one does not.
+        if self.focused
+            && !self.scripted_run()
+            && (hardware_edges.iter().any(|(_, down)| *down)
+                || hardware.left[0].hypot(hardware.left[1])
+                    > self.settings.controller.move_deadzone
+                || hardware.right[0].hypot(hardware.right[1])
+                    > self.settings.controller.look_deadzone)
+        {
+            horizon_client_render::android_runtime::note_input(
+                horizon_client_render::android_gamepad::InputMode::Controller,
             );
         }
         for change in std::mem::take(&mut self.pad.connections) {
@@ -456,7 +479,13 @@ impl Game<'_> {
         }
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
-        let mut state = hardware.merge(&self.pad.injected);
+        let mut state = super::android_touch::merged_state(
+            hardware,
+            self.pad.injected,
+            touch_state,
+            pad_off,
+            touch_active,
+        );
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
@@ -474,9 +503,20 @@ impl Game<'_> {
             {
                 self.dismiss_loading_overlay_preview();
             }
+            self.touch_drain();
             return;
         }
-        let activity = self.pad.activity.observe(&state, &self.settings.controller);
+        // Pad activity is the pad's own: touch merging in must not mark the
+        // pad in use or switch the input mode back to the controller.
+        let pad_activity_state = if touch_active {
+            self.pad.injected
+        } else {
+            state
+        };
+        let activity = self
+            .pad
+            .activity
+            .observe(&pad_activity_state, &self.settings.controller);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -546,6 +586,7 @@ impl Game<'_> {
                 break;
             }
         }
+        self.touch_drain();
         self.pad_menu_frame(event_loop);
     }
 
@@ -710,11 +751,25 @@ impl Game<'_> {
     /// A bound action: a vanilla mapping acts as its default key or mouse
     /// button, like a rebound keyboard key.
     fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
+        self.pad_action_from(action, down, Source::Pad)
+    }
+
+    /// [`Self::pad_action`] from a device other than the pad: a custom touch
+    /// button sending `action:key.*` holds as touch, so its release cannot
+    /// end a key the pad or keyboard still holds. Pad-only routes (the
+    /// radial menu, the held drop, toggle sneak) stay the pad's.
+    pub(super) fn pad_action_from(
+        &mut self,
+        action: &str,
+        down: bool,
+        source: Source,
+    ) -> Result<()> {
         let Some(route) = gamepad::route(action) else {
             log::warn!("Horizon: controller action {action} has no handler");
             return Ok(());
         };
         match route {
+            Route::Radial if source != Source::Pad => Ok(()),
             Route::Radial => {
                 if down {
                     self.pad_radial_open();
@@ -730,7 +785,9 @@ impl Game<'_> {
                 Ok(())
             }
             Route::Sneak
-                if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
+                if source == Source::Pad
+                    && self.settings.controller.toggle_sneak
+                    && !self.settings.toggle_crouch =>
             {
                 // A stick click flips sneaking instead of holding it, as
                 // vanilla's toggle crouch does: a screen opening releases it
@@ -754,7 +811,7 @@ impl Game<'_> {
                 down,
                 false,
                 KeyCode::ShiftLeft,
-                Source::Pad,
+                source,
             ),
             Route::Screenshot => {
                 if down {
@@ -788,24 +845,24 @@ impl Game<'_> {
                 // they count.
                 if playing
                     && matches!(button, MouseButton::Left | MouseButton::Right)
-                    && (down || !self.mouse_mapping_held_elsewhere(button, Source::Pad))
+                    && (down || !self.mouse_mapping_held_elsewhere(button, source))
                 {
                     self.extras_mouse(button, down);
                 }
                 if !down || playing {
-                    self.mouse_mapping(button, down, Source::Pad)?;
+                    self.mouse_mapping(button, down, source)?;
                 }
                 Ok(())
             }
-            Route::Key(KeyCode::KeyQ) => {
+            Route::Key(KeyCode::KeyQ) if source == Source::Pad => {
                 self.pad.drop_stack = false;
                 self.pad.held_drop = down.then(|| {
                     let delay = self.settings.controller.repeat_delay;
                     gamepad::HeldDrop::new(Instant::now(), Duration::from_secs_f32(delay))
                 });
-                self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, Source::Pad)
+                self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, source)
             }
-            Route::Key(key) => self.mapped_key(key, down, false, key, Source::Pad),
+            Route::Key(key) => self.mapped_key(key, down, false, key, source),
         }
     }
 
