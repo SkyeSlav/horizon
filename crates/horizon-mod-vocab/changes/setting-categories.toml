@@ -1,0 +1,3 @@
+ids = ["method:SettingsRegistrar::categorize_setting", "type:SettingCategoryError"]
+why = "Mods group a setting they registered under a section heading on their page in Options > Mods: SettingsRegistrar::categorize_setting gives a registered setting a category, and settings sharing a category are drawn under one heading."
+migrate = "Additive. Call it after register_setting for the same key; it fails with SettingCategoryError when the key was never registered or the category is empty."
