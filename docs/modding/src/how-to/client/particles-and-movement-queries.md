@@ -32,7 +32,8 @@ no-explosion-particles mod does. It is asked after the distance and
 Particles-setting thinning, with the client's `LoopContext`, so answer fast. A
 mod's own `add_particle` is asked too, so spawning from inside the hook asks
 again; particles a mod pushes directly and the vibration signal do not pass
-through it. Recolouring or resizing a particle is not in this cut.
+through it. Recolouring or resizing a particle is not in this cut. Delivery to
+wasm mods is not yet exercised; native mods are the proven path.
 
 ## Client fireworks
 
