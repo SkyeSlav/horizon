@@ -4929,7 +4929,6 @@ impl Game<'_> {
         cancel
     }
     fn tick(&mut self) -> Result<()> {
-        self.expire_client_cracks();
         if self.agent.hold_server {
             return Ok(());
         }
@@ -9110,8 +9109,22 @@ impl Game<'_> {
             polytone_frame = Some(frame.clone());
             environment.set_frame(frame);
         }
+        let view_day_time = self.view_day_time();
+        // A timeline track reads the clock its timeline names; the clock
+        // the viewed day time follows is the viewed day time itself (with
+        // any view override applied), every other clock its own total --
+        // so an overworld-named track in another dimension reads the
+        // overworld clock, not this dimension's day time.
+        let clock = |name: &str| {
+            if name == self.active_clock() {
+                view_day_time
+            } else {
+                self.named_clock_time(name)
+            }
+        };
         let mut sky = environment.sample(&horizon_client::environment::Sample {
-            day_time: self.view_day_time(),
+            day_time: view_day_time,
+            clock: Some(&clock),
             rain,
             thunder,
             blend: Some(&blend),
