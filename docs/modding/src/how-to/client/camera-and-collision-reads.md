@@ -214,9 +214,10 @@ These read the local player as the client sees it. They take no mod-controlled n
 - `ClientHost::client_session().client_player_skins()` is the listed players' skins as the Tab
   overlay draws them: `ClientPlayerSkins { entries }`. Each `ClientPlayerSkin` has the player's
   `uuid`, the skin texture path `skin` (`skins/<hash>` for a downloaded skin, or a default like
-  `entity/player/wide/steve`), and `slim` for the Alex model. Draw the face with a `GuiDraw::Blit`
-  of uv [8, 8], src [8, 8] over tex [64, 64], then the hat at uv [40, 8] — the same blit the tab
-  list uses. Entries come in no order; join on `uuid`. It is what this client has been sent and
+  `entity/player/wide/steve`), `slim` for the Alex model, and `show_hat` for whether the overlay
+  draws the hat layer. Draw the face with a `GuiDraw::Blit` of uv [8, 8], src [8, 8] over
+  tex [64, 64], then the hat at uv [40, 8] when `show_hat` is true, the same blits the tab list
+  uses. Entries come in no order; join on `uuid`. It is what this client has been sent and
   changes as skins download; `None` outside a world.
 - `ClientHost::local_item_use()` is the item in use: `ItemUse { hand, ticks_used, ticks_remaining }`
   (`isUsingItem`, `getUsedItemHand`, `getTicksUsingItem`, `getUseItemRemainingTicks`).

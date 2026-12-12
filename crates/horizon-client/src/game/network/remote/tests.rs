@@ -5724,8 +5724,9 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
 
 /// The listed players' skins at the Remote level: a resolved skin reads the model
 /// `update_remote_skins` kept (`skin_slim`), the launcher's offline skin included,
-/// and a skin still downloading reads the profile's default with the model the
-/// default's path names.
+/// a skin still downloading reads the profile's default with the model the
+/// default's path names, and hat visibility follows each tab entry, defaulting
+/// shown where a listed UUID has none yet.
 #[test]
 #[ignore = "daily"]
 fn listed_player_skins_read_the_resolved_and_default_models() {
@@ -5748,16 +5749,24 @@ fn listed_player_skins_read_the_resolved_and_default_models() {
         .collect();
         remote.skin_slim = [1, 3].into_iter().collect();
         remote.skin_textures.clear();
+        // Hat visibility is the tab entry's own state: 1 and 4 hide theirs, 2
+        // shows its, and 3 and 9 have no tab entry yet, so they read shown.
+        remote.tab_players.clear();
+        for (uuid, show_hat) in [(1, false), (2, true), (4, false)] {
+            let mut player = horizon_client::tab_list::TabPlayer::new(uuid, "listed");
+            player.show_hat = show_hat;
+            remote.tab_players.insert(uuid, player);
+        }
         let mut skins = remote.listed_player_skins();
-        skins.sort_by_key(|(uuid, _, _)| *uuid);
+        skins.sort_by_key(|(uuid, _, _, _)| *uuid);
         assert_eq!(
             skins,
             vec![
-                (1, "skins/abc123".to_owned(), true),
-                (2, "skins/def456".to_owned(), false),
-                (3, "horizon/offline_skin".to_owned(), true),
-                (4, "entity/player/slim/makena".to_owned(), true),
-                (9, "entity/player/wide/alex".to_owned(), false),
+                (1, "skins/abc123".to_owned(), true, false),
+                (2, "skins/def456".to_owned(), false, true),
+                (3, "horizon/offline_skin".to_owned(), true, true),
+                (4, "entity/player/slim/makena".to_owned(), true, false),
+                (9, "entity/player/wide/alex".to_owned(), false, true),
             ]
         );
     });
