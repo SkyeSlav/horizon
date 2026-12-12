@@ -1631,6 +1631,9 @@ struct Game<'a> {
     spectated_effect_active: bool,
     /// `LocalPlayer.experienceDisplayStartTick`: (last progress, seen a change, tick).
     experience_display: (f32, bool, u64),
+    /// The mods pinning the experience bar (`set_experience_bar_pinned`):
+    /// calling-mod ids, counted only while the owner is an enabled mod.
+    experience_bar_pins: Vec<&'static str>,
     boats: horizon_client::join_seq::JoinList<boats::Boat, false>,
     /// The boats a mob's lead can hang on, for this tick's mob ticks.
     leash_boats: Vec<(u32, horizon_client::mobs::leash::HolderState)>,
@@ -5474,6 +5477,7 @@ impl Game<'_> {
                 self.mount_jumping(),
                 has_experience,
                 self.experience_recent(),
+                self.experience_bar_pinned(),
             );
             use horizon_client::locator_bar::ContextualBar;
             // The mount's hearts.
@@ -11976,6 +11980,7 @@ impl<'a> Game<'a> {
             spectated_post_effect: None,
             spectated_effect_active: false,
             experience_display: Default::default(),
+            experience_bar_pins: Vec::new(),
             boats: Default::default(),
             leash_boats: Vec::new(),
             stand_targets: Vec::new(),
