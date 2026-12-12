@@ -56,6 +56,9 @@ enum OnTick {
     /// From this row's callback, send the named row's tree to the Nether,
     /// recording whether the call answered true.
     TeleportAcross(u32, Arc<Mutex<Option<bool>>>),
+    /// From the first named row's callback, queue the second named row's
+    /// removal; other rows' callbacks leave it armed.
+    RemoveWhen(u32, u32),
 }
 
 /// The fixture part: `test:counter` of the acceptance matrix. It carries no
@@ -117,6 +120,13 @@ impl EntityPart for Counter {
                     None,
                 );
                 *answered.lock().unwrap() = Some(moved);
+            }
+            OnTick::RemoveWhen(on, victim) => {
+                if on == event.entity.id() {
+                    assert!(other(victim).discard(host));
+                } else {
+                    *self.action.lock().unwrap() = OnTick::RemoveWhen(on, victim);
+                }
             }
         }
         self.events
@@ -585,6 +595,48 @@ fn a_general_rider_gets_off_at_the_discard_before_the_sweep() {
         );
         tick(game);
         assert_eq!(*l.trace.lock().unwrap(), [rider], "it ticked as a root");
+    });
+}
+
+/// A rider that discards its vehicle from its own callback advances
+/// exactly once: it gets off at the discard, and the root walk reaching
+/// its place afterwards does not tick it again as the root it now is.
+#[test]
+#[ignore = "daily"]
+fn a_rider_discarding_its_vehicle_advances_exactly_once() {
+    with_counter(|game, l| {
+        let rider = record_at("mymod:robot", [5, 6, 7, 8], [0.5, 64.0, 0.5], Vec::new());
+        let root = spawn_tree(game, [1, 2, 3, 4], [0.5, 64.0, 0.5], vec![rider]);
+        let rider = row_ids(game)[1];
+        *l.action.lock().unwrap() = OnTick::RemoveWhen(rider, root);
+        tick(game);
+        assert_eq!(*l.trace.lock().unwrap(), [root, rider]);
+        assert_eq!(counter(game, rider), 1, "the rider advanced once");
+        assert_eq!(
+            game.resident_entities.general.rows[1].mount, None,
+            "the rider got off at the discard"
+        );
+    });
+}
+
+/// A vehicle that discards itself before its rider is processed: the
+/// rider gets off at the discard and still ticks once in that pass, as a
+/// root when the walk reaches it.
+#[test]
+#[ignore = "daily"]
+fn a_rider_whose_vehicle_discards_itself_still_ticks_once() {
+    with_counter(|game, l| {
+        let rider = record_at("mymod:robot", [5, 6, 7, 8], [0.5, 64.0, 0.5], Vec::new());
+        let root = spawn_tree(game, [1, 2, 3, 4], [0.5, 64.0, 0.5], vec![rider]);
+        let rider = row_ids(game)[1];
+        *l.action.lock().unwrap() = OnTick::Remove(root);
+        tick(game);
+        assert_eq!(*l.trace.lock().unwrap(), [root, rider]);
+        assert_eq!(counter(game, rider), 1, "the rider advanced once");
+        assert_eq!(
+            game.resident_entities.general.rows[1].mount, None,
+            "the rider got off at the discard"
+        );
     });
 }
 

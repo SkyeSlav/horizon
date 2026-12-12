@@ -597,6 +597,12 @@ pub struct GeneralStore {
     /// queued (and not live) until a sweep after the walk, and a cross-level
     /// tree teleport from inside one refuses until after the walk.
     pub walking: bool,
+    /// The rows the ongoing walk has already processed, by place: a rider
+    /// whose vehicle is discarded mid-pass gets off at the discard and
+    /// would otherwise meet the root walk again as a root and tick twice.
+    /// Sized to the rows at the pass's start and cleared each pass, its
+    /// capacity reused like the rider index's buffers.
+    pub walked: Vec<bool>,
 }
 
 /// Root-to-rider adjacency of the general rows, as a first-child and
