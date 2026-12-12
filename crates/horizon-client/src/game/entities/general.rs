@@ -594,7 +594,8 @@ pub struct GeneralStore {
     pub mount_writes: u64,
     /// The level's tick walk is running: it reads rows by place, so a
     /// removal sweep from inside one of its callbacks leaves discarded rows
-    /// queued (and not live) until a sweep after the walk.
+    /// queued (and not live) until a sweep after the walk, and a cross-level
+    /// tree teleport from inside one refuses until after the walk.
     pub walking: bool,
 }
 
@@ -818,6 +819,18 @@ impl Game<'_> {
         let source = self.dim;
         if source == destination {
             return Ok(false);
+        }
+        // The tick walk reads rows by place against a captured length:
+        // taking the tree out of the list here would shrink it under the
+        // walk, as a sweep inside the walk would. The removal sweep can
+        // defer because it is queued; a teleport answers its caller, so it
+        // refuses instead and the tree stays whole for a retry after the
+        // walk.
+        if self.resident_entities.general.walking {
+            return Err(
+                "a general entity tree cannot change level during the general entity tick walk"
+                    .to_owned(),
+            );
         }
         // The whole tree, root first, each row exactly once: a mount link
         // this walk cannot reach from the root is not the tree's.
