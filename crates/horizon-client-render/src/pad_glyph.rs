@@ -107,7 +107,10 @@ pub trait GlyphProvider: Sync {
     /// The part that shows `of` under these settings; none while the action is unbound. The
     /// default is the player's binding, or the menu job's part.
     fn part(&self, of: GlyphOf, settings: &PadSettings) -> Option<Button> {
-        of.button(settings)
+        match of {
+            GlyphOf::Bound(_) => of.button(settings),
+            GlyphOf::Menu(job) => Some(self.menu_part(job)),
+        }
     }
     /// The part that does a menu job. Menus aren't rebindable, so it is always there.
     fn menu_part(&self, job: MenuJob) -> Button {
@@ -256,14 +259,25 @@ impl Glyph {
     /// The glyph for `of` on these settings, in `glyphs`, as the registered provider answers
     /// ([`GlyphProvider::part`]). None while a gameplay action is unbound.
     pub fn of(of: GlyphOf, settings: &PadSettings, glyphs: Glyphs) -> Option<Self> {
-        let part = part_of(provider(), of, settings)?;
+        Self::of_from(provider(), of, settings, glyphs)
+    }
+    fn of_from(
+        provider: Option<&dyn GlyphProvider>,
+        of: GlyphOf,
+        settings: &PadSettings,
+        glyphs: Glyphs,
+    ) -> Option<Self> {
+        let part = part_of(provider, of, settings)?;
         Some(Self { part, glyphs })
     }
     /// A menu job's glyph, as the registered provider answers
     /// ([`GlyphProvider::menu_part`]): menus aren't rebindable, so it is always there.
     pub fn menu(job: MenuJob, glyphs: Glyphs) -> Self {
+        Self::menu_from(provider(), job, glyphs)
+    }
+    fn menu_from(provider: Option<&dyn GlyphProvider>, job: MenuJob, glyphs: Glyphs) -> Self {
         Self {
-            part: provider().map_or_else(|| job.button(), |provider| provider.menu_part(job)),
+            part: provider.map_or_else(|| job.button(), |provider| provider.menu_part(job)),
             glyphs,
         }
     }
@@ -840,6 +854,48 @@ mod tests {
         unbound.bind("key.jump", None);
         assert_eq!(part_of(Some(&HorizonGlyphs), jump, &unbound), None);
         assert_eq!(part_of(None, jump, &unbound), None);
+    }
+
+    /// A provider that overrides only the menu part: confirm is East, the rest default.
+    struct MenuOwn;
+
+    impl GlyphProvider for MenuOwn {
+        fn menu_part(&self, job: MenuJob) -> Button {
+            match job {
+                MenuJob::Confirm => Button::East,
+                job => job.button(),
+            }
+        }
+        fn sprite(&self, _family: GlyphStyle, _button: Button) -> Option<&'static str> {
+            None
+        }
+        fn width(&self, _family: GlyphStyle, _button: Button) -> Option<f32> {
+            None
+        }
+        fn images(&self) -> Vec<(String, u32, u32, Vec<u8>)> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_menu_override_shows_the_same_glyph_through_of_and_menu() {
+        let settings = settings(false);
+        let xbox = Glyphs::of(&settings, GlyphStyle::Xbox);
+        let through_of = Glyph::of_from(
+            Some(&MenuOwn),
+            GlyphOf::Menu(MenuJob::Confirm),
+            &settings,
+            xbox,
+        )
+        .unwrap();
+        let through_menu = Glyph::menu_from(Some(&MenuOwn), MenuJob::Confirm, xbox);
+        assert_eq!(through_of, through_menu);
+        assert_eq!(through_of.part(), Button::East);
+        // Bound actions still answer from the player's binding.
+        assert_eq!(
+            part_of(Some(&MenuOwn), GlyphOf::Bound("key.jump"), &settings),
+            settings.binding("key.jump")
+        );
     }
 
     #[test]
