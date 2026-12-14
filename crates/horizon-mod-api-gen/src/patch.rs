@@ -975,6 +975,7 @@ pub fn generate(
                     }
                 }
                 sig.constness = None;
+                sized_self(&mut declared);
                 // `Game<'_>` and `Game<'g>` alike are named with elided lifetimes in expressions.
                 let mut elided = (**self_ty).clone();
                 struct Elide;
@@ -1524,6 +1525,56 @@ fn qualify_self_sig(
     syn::visit_mut::VisitMut::visit_signature_mut(&mut QualifySelf::new(owner, self_ty, path), sig);
 }
 
+/// A signature declared in a generated helper trait, with the `Sized` bound a by-value `Self`
+/// needs there: in the trait `Self` may be unsized, so `Option<Self>` (or `Self` itself) in a
+/// parameter or the return fails with E0277 without it. A `Self` behind a reference, a pointer
+/// or a `Box`/`Rc`/`Arc` needs no bound and gets none.
+fn sized_self(sig: &mut syn::Signature) {
+    struct ByValue(bool);
+    impl<'ast> syn::visit::Visit<'ast> for ByValue {
+        fn visit_type(&mut self, ty: &'ast syn::Type) {
+            match ty {
+                syn::Type::Reference(_) | syn::Type::Ptr(_) => {}
+                syn::Type::Path(path) if path.path.is_ident("Self") => self.0 = true,
+                syn::Type::Path(path)
+                    if path.path.segments.last().is_some_and(|segment| {
+                        matches!(segment.ident.to_string().as_str(), "Box" | "Rc" | "Arc")
+                    }) && matches!(
+                        &path.path.segments.last().expect("a segment").arguments,
+                        syn::PathArguments::AngleBracketed(args)
+                            if args.args.len() == 1
+                                && matches!(&args.args[0], syn::GenericArgument::Type(inner) if matches!(inner, syn::Type::Path(inner) if inner.path.is_ident("Self")))
+                    ) => {}
+                _ => syn::visit::visit_type(self, ty),
+            }
+        }
+    }
+    let mut by_value = ByValue(
+        sig.receiver()
+            .is_some_and(|receiver| receiver.reference.is_none()),
+    );
+    for input in &sig.inputs {
+        if let syn::FnArg::Typed(typed) = input {
+            syn::visit::Visit::visit_type(&mut by_value, &typed.ty);
+        }
+    }
+    syn::visit::Visit::visit_return_type(&mut by_value, &sig.output);
+    if !by_value.0 {
+        return;
+    }
+    let clause = sig.generics.make_where_clause();
+    let already = clause.predicates.iter().any(|predicate| {
+        predicate
+            .to_token_stream()
+            .to_string()
+            .replace(' ', "")
+            .contains("Self:Sized")
+    });
+    if !already {
+        clause.predicates.push(syn::parse_quote!(Self: Sized));
+    }
+}
+
 /// An invoker's signature moves into a trait of its own, where `Self::Item` names nothing: an
 /// item of the trait `owner` implements is written `<Type as Trait>::Item`, and any other is
 /// refused, naming it.
@@ -1848,6 +1899,7 @@ fn bridge_trait(
             }
         }
         sig.ident = method.clone();
+        sized_self(&mut sig);
         invoker_self_items(&mut sig, owner).map_err(|why| ("E_MIXIN_BRIDGE_TARGET", why))?;
         let call = match &owner.trait_ {
             Some((_, path, _)) => quote!(<#self_ty as #path>::#original(#(#args),*)),
@@ -3000,6 +3052,38 @@ mod census {
         assert_eq!(
             invoker_self_items(&mut sig, &owner).unwrap_err(),
             "an invoker's signature names `Self::Other`, which a bridge cannot name; bridge a function whose signature spells the type out"
+        );
+    }
+
+    #[test]
+    fn a_by_value_self_in_a_helper_declaration_gets_its_sized_bound() {
+        let declared = |sig: syn::Signature| {
+            let mut sig = sig;
+            sized_self(&mut sig);
+            sig.to_token_stream().to_string().replace(' ', "")
+        };
+        // The #18578 case: `Option<Self>` in a helper trait is E0277 without the bound.
+        assert_eq!(
+            declared(syn::parse_quote!(fn next(&self) -> Option<Self>)),
+            "fnnext(&self)->Option<Self>whereSelf:Sized"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn take(&self, other: Self) -> bool)),
+            "fntake(&self,other:Self)->boolwhereSelf:Sized"
+        );
+        // Behind a reference or a box, `Self` may stay unsized: no bound is added.
+        assert_eq!(
+            declared(syn::parse_quote!(fn peek(&self) -> Option<&Self>)),
+            "fnpeek(&self)->Option<&Self>"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn boxed(&self) -> Box<Self>)),
+            "fnboxed(&self)->Box<Self>"
+        );
+        // A bound already written is not written twice.
+        assert_eq!(
+            declared(syn::parse_quote!(fn next(&self) -> Option<Self> where Self: Sized)),
+            "fnnext(&self)->Option<Self>whereSelf:Sized"
         );
     }
 }
