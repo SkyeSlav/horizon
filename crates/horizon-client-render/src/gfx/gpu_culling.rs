@@ -342,6 +342,7 @@ const TEST_READ: wgpu::BufferUsages = if cfg!(test) {
 };
 
 /// What a frame's pass works from.
+#[derive(Clone, Copy)]
 pub(super) struct FrameInputs<'a> {
     pub(super) camera: DVec3,
     /// The level's lowest block y and its height in sections.
@@ -406,6 +407,7 @@ impl<'a> FrameInputs<'a> {
         self
     }
 
+    #[cfg(test)]
     pub(super) fn with_camera(mut self, camera: DVec3) -> Self {
         self.camera = camera;
         self
