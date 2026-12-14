@@ -74,6 +74,8 @@ pub(super) struct Context {
     pub rows_take_enter: bool,
     /// The GUI size: an arrow from no focus starts at the screen's edge.
     pub gui: (f32, f32),
+    /// Whether an editor overlay (book or sign) is active.
+    pub editor: bool,
 }
 
 fn horizontal(button: Button) -> bool {
@@ -83,6 +85,11 @@ fn horizontal(button: Button) -> bool {
 /// What `nav` does, `focus` being the focused target (the one a click
 /// focused counts) among `targets`.
 pub(super) fn act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context) -> Act {
+    // When an editor overlay is active, handle keyboard navigation specially
+    // so arrows pass to the editor and Select presses/fields are filtered.
+    if ctx.editor {
+        return editor_act(nav, focus, targets, ctx);
+    }
     match (nav, focus) {
         (Nav::Tab { forward }, _) => {
             tab_step(targets, focus.map(|t| t.rect), forward).map_or(Act::Pass, Act::Focus)
@@ -115,6 +122,27 @@ pub(super) fn act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Cont
         // Space and Enter are the box's `charTyped` (a space, say) — never a
         // press of the widget the keyboard's focus was left on from before
         // (`AbstractButton.keyPressed` only hears the focused widget).
+        (Nav::Select, _) if ctx.typing => Act::Pass,
+        (Nav::Select, None) => Act::Pass,
+        (Nav::Select, Some(t)) => match t.kind {
+            Kind::Field => Act::Pass,
+            Kind::Row if ctx.rows_take_enter => Act::Pass,
+            Kind::Slider { .. } => Act::ToggleSlider,
+            _ => Act::Press,
+        },
+    }
+}
+
+/// Editor overlay handling: when an editor (book or sign) is active,
+/// arrow keys pass to the editor when focus is None/Field, and step focus
+/// when a non-field widget (e.g. Button) is focused. Select presses the
+/// focused button, passes on Field/none (typing, sign newline, book enter).
+fn editor_act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context) -> Act {
+    match (nav, focus) {
+        (Nav::Tab { forward }, _) => tab_step(targets, focus.map(|t| t.rect), forward).map_or(Act::Pass, Act::Focus),
+        (Nav::Arrow(b), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
+        (Nav::Arrow(b), Some(_)) => Act::Step(b),
+        (Nav::Arrow(b), None) => Act::Pass,
         (Nav::Select, _) if ctx.typing => Act::Pass,
         (Nav::Select, None) => Act::Pass,
         (Nav::Select, Some(t)) => match t.kind {
@@ -287,6 +315,15 @@ pub(super) fn draw_white_outline(atlas: &HudAtlas, batch: &mut HudBatch, [x, y, 
     batch.fill(atlas, x + w - 1.0, y, 1.0, h, white);
 }
 
+pub(super) fn editor_typing_allowed(keyboard: bool, focus: Option<Kind>) -> bool {
+    // OSK capture: typing always allowed
+    if !keyboard {
+        return true;
+    }
+    // When not on OSK, typing allowed when focus is not on a Button
+    !matches!(focus, Some(Kind::Button))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +360,7 @@ mod tests {
         typing: false,
         rows_take_enter: false,
         gui: (427.0, 240.0),
+        editor: false,
     };
 
     #[test]
@@ -543,6 +581,55 @@ mod tests {
     fn a_field_is_clicked_at_its_end() {
         assert_eq!(field_click([10.0, 20.0, 200.0, 20.0]), (208.0, 30.0));
     }
+
+    /// Editor overlay act tests.
+    #[test]
+    fn editor_act_tab_steps() {
+        let b = button(0.0, 0.0);
+        let targets = [b];
+        let ctx = Context {
+            editor: true,
+            ..CTX
+        };
+        // Tab forward from no focus lands on first target
+        assert_eq!(act(Nav::Tab { forward: true }, None, &targets, ctx), Act::Focus(0));
+        // Tab backward from first goes to last (wraps)
+        assert_eq!(act(Nav::Tab { forward: false }, None, &targets, ctx), Act::Focus(0));
+    }
+
+    #[test]
+    fn editor_act_arrows_pass_none_field() {
+        let f = field();
+        let b = button(0.0, 0.0);
+        let targets = [f, b];
+        let ctx = Context {
+            editor: true,
+            ..CTX
+        };
+        // Arrow with Field focus passes
+        assert_eq!(act(Nav::Arrow(Button::DPadRight), Some(f), &targets, ctx), Act::Pass);
+        // Arrow with None focus passes (editor owns arrows)
+        assert_eq!(act(Nav::Arrow(Button::DPadRight), None, &targets, ctx), Act::Pass);
+        // Arrow with Button focus steps
+        assert_eq!(act(Nav::Arrow(Button::DPadRight), Some(b), &targets, ctx), Act::Step(Button::DPadRight));
+    }
+
+    #[test]
+    fn editor_act_select_press_button_pass_field_none() {
+        let b = button(0.0, 0.0);
+        let f = field();
+        let targets = [b, f];
+        let ctx = Context {
+            editor: true,
+            ..CTX
+        };
+        // Select presses button when focused
+        assert_eq!(act(Nav::Select, Some(b), &targets, ctx), Act::Press);
+        // Select passes on Field
+        assert_eq!(act(Nav::Select, Some(f), &targets, ctx), Act::Pass);
+        // Select passes with no focus
+        assert_eq!(act(Nav::Select, None, &targets, ctx), Act::Pass);
+    }
 }
 
 /// Book screen target tab orders.
@@ -638,5 +725,32 @@ mod book_target_tests {
             wide_done_target(),      // wide Done (y=196)
         ];
         assert_eq!(tab_order(&targets), [0, 1, 2]);
+    }
+
+    #[test]
+    fn editor_typing_allowed_cases() {
+        // Define targets inline without using helper functions
+        let field = Target {
+            rect: [0.0, 0.0, 200.0, 20.0],
+            kind: Kind::Field,
+        };
+        let button = Target {
+            rect: [0.0, 0.0, 98.0, 20.0],
+            kind: Kind::Button,
+        };
+        let row = Target {
+            rect: [0.0, 0.0, 200.0, 36.0],
+            kind: Kind::Row,
+        };
+        // OSK captured: typing allowed regardless of focus
+        assert!(editor_typing_allowed(false, None));
+        assert!(editor_typing_allowed(false, Some(field.kind)));
+        assert!(editor_typing_allowed(false, Some(button.kind)));
+        // Not OSK: typing allowed when focus is not on a Button
+        assert!(editor_typing_allowed(true, None));
+        assert!(editor_typing_allowed(true, Some(field.kind)));
+        assert!(!editor_typing_allowed(true, Some(button.kind)));
+        // Focus on Row allows typing
+        assert!(editor_typing_allowed(true, Some(row.kind)));
     }
 }

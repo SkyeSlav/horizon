@@ -23,6 +23,7 @@ use horizon_client::{
     ui,
     widgets::{self, Narratable, ScreenInfo},
 };
+use super::key_focus::editor_typing_allowed;
 use horizon_core::nbt::Tag;
 use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
@@ -693,6 +694,11 @@ impl Game<'_> {
     /// A key and the text it typed in the open book (the keyboard, or a
     /// controller's on-screen keyboard).
     pub(super) fn book_input(&mut self, key: Option<KeyCode>, text: Option<&str>) {
+        let typing_allowed = editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind));
+        if let Some(BookScreen::Edit { title_edit, page_edit, .. }) = self.book.as_mut() {
+            title_edit.focused = typing_allowed;
+            page_edit.focused = typing_allowed;
+        }
         match self.book.as_mut() {
             Some(BookScreen::View { .. }) => match key {
                 Some(KeyCode::Escape) => self.close_book(),
@@ -705,20 +711,21 @@ impl Game<'_> {
                 // `shouldCloseOnEsc`: Escape is `Screen.onClose`, which closes
                 // the whole book and saves nothing.
                 Some(KeyCode::Escape) => self.close_book(),
-                // `BookSignScreen.keyPressed` signs whenever the title box is
-                // not empty, blank or not, and trims the title on send.
+                // `BookSignScreen` signs when typing is allowed and title is non-empty.
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
-                    let empty = self.book.as_ref().is_some_and(
-                        |b| matches!(b, BookScreen::Edit { title, .. } if title.is_empty()),
+                    let title_non_empty = self.book.as_ref().is_some_and(
+                        |b| matches!(b, BookScreen::Edit { title, .. } if !title.is_empty()),
                     );
-                    if !empty {
+                    if typing_allowed && title_non_empty {
                         self.save_book(true);
                     }
                 }
                 Some(key) if self.book_title_key(key) => {}
                 _ => {
-                    if let Some(typed) = text {
-                        self.book_title_insert(typed);
+                    if typing_allowed {
+                        if let Some(typed) = text {
+                            self.book_title_insert(typed);
+                        }
                     }
                 }
             },
@@ -736,11 +743,13 @@ impl Game<'_> {
                 Some(edge @ (KeyCode::Home | KeyCode::End)) if !self.has_control_down() => {
                     self.book_line_edge(edge == KeyCode::End)
                 }
-                Some(KeyCode::Enter | KeyCode::NumpadEnter) => self.page_insert("\n"),
+                Some(KeyCode::Enter | KeyCode::NumpadEnter) if typing_allowed => self.page_insert("\n"),
                 Some(key) if self.book_page_key(key) => {}
                 _ => {
-                    if let Some(typed) = text {
-                        self.page_insert(typed);
+                    if typing_allowed {
+                        if let Some(typed) = text {
+                            self.page_insert(typed);
+                        }
                     }
                 }
             },
@@ -749,19 +758,25 @@ impl Game<'_> {
     }
     /// Typing for `horizon-ctl type` (`\n` is a line break).
     pub(super) fn book_type(&mut self, text: &str) {
-        // The focused flags on title_edit and page_edit are set to `true` at
-        // construction (book_title_box, book_page_box) and are never toggled, so
-        // gating on them was a no-op; removing the gate leaves typing behaviour
-        // unchanged; wiring real focus state into the edit boxes is not done here.
         let text = text.replace("\\n", "\n");
+        let typing_allowed = editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind));
         match self.book.as_mut() {
             Some(BookScreen::Edit { signing: true, .. }) => {
-                self.book_title_insert(&text);
+                if typing_allowed {
+                    self.book_title_insert(&text);
+                }
             }
             Some(BookScreen::Edit { .. }) => {
-                self.page_insert(&text);
+                if typing_allowed {
+                    self.page_insert(&text);
+                }
             }
             _ => {}
+        }
+        // Sync narratable focused state: typing accepted when focus is not on a Button
+        if let Some(BookScreen::Edit { title_edit, page_edit, .. }) = self.book.as_mut() {
+            title_edit.focused = typing_allowed;
+            page_edit.focused = typing_allowed;
         }
     }
     /// `BookSignScreen.keyPressed` on the title box.
