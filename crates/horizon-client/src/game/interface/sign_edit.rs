@@ -1100,20 +1100,8 @@ impl Game<'_> {
             }
             horizon_client::preedit::report_caret(caret_x, ly, line_height);
         }
-        // The four lines are fields (a click picks one, as `sign_edit_click` does) and Done is a
-        // button, so `ui` lists them and `click-button Done` presses it, as on the book screen.
-        let max_width = sign.max_line_width();
-        for i in 0..text.lines.len() {
-            horizon_client::widgets::target_as(
-                [
-                    cx - max_width / 2.0,
-                    y - midpoint + i as f32 * line_height,
-                    max_width,
-                    line_height,
-                ],
-                horizon_client::widgets::Kind::Field,
-            );
-        }
+        // Done is a button, so `ui` lists it and `click-button Done` presses it,
+        // as on the book screen.
         let (bx, by) = done_button(w, h);
         horizon_client::widgets::record(&done_label(), [bx, by, 200.0, 20.0], true);
         horizon_client::widgets::target([bx, by, 200.0, 20.0]);

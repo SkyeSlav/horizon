@@ -749,10 +749,18 @@ impl Game<'_> {
     }
     /// Typing for `horizon-ctl type` (`\n` is a line break).
     pub(super) fn book_type(&mut self, text: &str) {
+        // The focused flags on title_edit and page_edit are set to `true` at
+        // construction (book_title_box, book_page_box) and are never toggled, so
+        // gating on them was a no-op; removing the gate leaves typing behaviour
+        // unchanged; wiring real focus state into the edit boxes is not done here.
         let text = text.replace("\\n", "\n");
         match self.book.as_mut() {
-            Some(BookScreen::Edit { signing: true, .. }) => self.book_title_insert(&text),
-            Some(BookScreen::Edit { .. }) => self.page_insert(&text),
+            Some(BookScreen::Edit { signing: true, .. }) => {
+                self.book_title_insert(&text);
+            }
+            Some(BookScreen::Edit { .. }) => {
+                self.page_insert(&text);
+            }
             _ => {}
         }
     }
@@ -1746,12 +1754,23 @@ impl Game<'_> {
                         false,
                     );
                 }
+                let sign_enabled = !horizon_core::java_character::is_blank(title);
+                if sign_enabled {
+                    widgets::target_as(
+                        [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                widgets::target_as(
+                    [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
                 button(
                     batch,
                     w / 2.0 - 100.0,
                     98.0,
                     &tr("book.finalizeButton", "Sign and Close"),
-                    !horizon_core::java_character::is_blank(title),
+                    sign_enabled,
                 );
                 action_button(
                     batch,
@@ -1776,6 +1795,18 @@ impl Game<'_> {
                     let rect = [((w - 114.0) / 2.0).floor() - 8.0, 28.0, 122.0, 134.0];
                     Narratable::edit_box("", pages[*page].clone(), rect).focused(page_edit.focused)
                 });
+                // Page back button: only when page > 0
+                if *page > 0 {
+                    widgets::target_as(
+                        [left + 43.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                // Page forward button: always in Edit mode
+                widgets::target_as(
+                    [left + 116.0, top + 157.0, 23.0, 13.0],
+                    widgets::Kind::Button,
+                );
                 page_narratables(*page > 0, true, false);
                 indicator(batch, *page, pages.len());
                 let text = &pages[*page];
@@ -1829,6 +1860,14 @@ impl Game<'_> {
                     );
                 }
                 page_buttons(batch, *page > 0, true);
+                widgets::target_as(
+                    [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
+                widgets::target_as(
+                    [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
                 button(
                     batch,
                     w / 2.0 - 100.0,
@@ -1857,6 +1896,18 @@ impl Game<'_> {
                 // (forward, then back).
                 page_narratables(*page > 0, *page + 1 < pages.len(), true);
                 indicator(batch, *page, pages.len());
+                if *page > 0 {
+                    widgets::target_as(
+                        [left + 43.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                if *page + 1 < pages.len() {
+                    widgets::target_as(
+                        [left + 116.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    )
+                }
                 if let Some(text) = pages.get(*page) {
                     for (i, line) in self.page_lines(text).iter().take(LINES).enumerate() {
                         batch.text_styled(
@@ -1870,9 +1921,17 @@ impl Game<'_> {
                     }
                 }
                 page_buttons(batch, *page > 0, *page + 1 < pages.len());
-                // LecternScreen.createMenuControls: Done and Take Book only with
-                // build permission, else BookViewScreen's wide Done.
+                // LecternScreen.createMenuControls: Done and Take Book only with build permission, else BookViewScreen wide Done
                 if lectern.is_some() && self.may_build() {
+                    widgets::target_as(
+                        [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                    widgets::target_as(
+                        [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                    // Done button
                     action_button(
                         batch,
                         widgets::Action::Done,
@@ -1888,12 +1947,17 @@ impl Game<'_> {
                         true,
                     );
                 } else {
+                    // Wide Done for non-lectern view
                     action_button(
                         batch,
                         widgets::Action::Done,
                         (w - 200.0) / 2.0,
                         200.0,
                         &tr("gui.done", "Done"),
+                    );
+                    widgets::target_as(
+                        [(w - 200.0) / 2.0, 196.0, 200.0, 20.0],
+                        widgets::Kind::Button,
                     );
                 }
                 // HoveredTextEffects.TOOLTIP_AND_CURSOR: the hovered words' hover

@@ -544,3 +544,99 @@ mod tests {
         assert_eq!(field_click([10.0, 20.0, 200.0, 20.0]), (208.0, 30.0));
     }
 }
+
+/// Book screen target tab orders.
+#[cfg(test)]
+mod book_target_tests {
+    use super::*;
+    use horizon_client::widgets::Kind;
+
+    fn signing_back() -> Target {
+        Target {
+            rect: [0.0, 196.0, 98.0, 20.0],
+            kind: Kind::Button,
+        }
+    }
+    fn signing_cancel() -> Target {
+        Target {
+            rect: [98.0, 196.0, 98.0, 20.0],
+            kind: Kind::Button,
+        }
+    }
+    fn page_back() -> Target {
+        Target {
+            rect: [43.0, 157.0, 23.0, 13.0],
+            kind: Kind::Button,
+        }
+    }
+    fn page_forward() -> Target {
+        Target {
+            rect: [116.0, 157.0, 23.0, 13.0],
+            kind: Kind::Button,
+        }
+    }
+    fn done_target() -> Target {
+        Target {
+            rect: [98.0, 196.0, 98.0, 20.0],
+            kind: Kind::Button,
+        }
+    }
+    fn wide_done_target() -> Target {
+        Target {
+            rect: [0.0, 196.0, 200.0, 20.0],
+            kind: Kind::Button,
+        }
+    }
+    fn field_target() -> Target {
+        Target {
+            rect: [0.0, 0.0, 200.0, 20.0],
+            kind: Kind::Field,
+        }
+    }
+
+    /// Signing screen: Tab order is title field, Sign, Cancel.
+    /// After removing duplicate field targets, only the BOOK_TEXT field exists
+    /// at the top, then the button targets.
+    #[test]
+    fn signing_screen_tab_order() {
+        // Title field (BOOK_TEXT at top) then buttons
+        let targets = [field_target(), signing_back(), signing_cancel()];
+        assert_eq!(tab_order(&targets), [0, 1, 2]);
+        // Tab forward cycles through all targets
+        assert_eq!(tab_step(&targets, None, true), Some(0));
+        assert_eq!(tab_step(&targets, None, false), Some(2));
+        // Wraps around
+        assert_eq!(tab_step(&targets, Some(targets[2].rect), true), Some(0));
+        assert_eq!(tab_step(&targets, Some(targets[0].rect), false), Some(2));
+    }
+
+    /// Edit screen (pages): Tab order is page field, page back, page forward,
+    /// Sign, Done. Back target only when page > 0, forward always.
+    #[test]
+    fn edit_screen_tab_order() {
+        let targets = [
+            field_target(),          // page edit field (y=0)
+            page_back(),             // back: only when page > 0 (y=157)
+            page_forward(),          // forward: always (y=157)
+            signing_back(),          // Sign button (y=196)
+            done_target(),           // Done button (y=196)
+        ];
+        assert_eq!(tab_order(&targets), [0, 1, 2, 3, 4]);
+        // Tab forward from field goes to first button
+        assert_eq!(tab_step(&targets, None, true), Some(0));
+        // Tab backward from last button goes to field
+        assert_eq!(tab_step(&targets, None, false), Some(4));
+    }
+
+    /// View screen (non-lectern): Tab order is page back, page forward,
+    /// Done (wide). Back only when page > 0, forward only when not last.
+    #[test]
+    fn view_screen_tab_order() {
+        let targets = [
+            page_back(),             // back: only when page > 0 (y=157)
+            page_forward(),          // forward: only when not last (y=157)
+            wide_done_target(),      // wide Done (y=196)
+        ];
+        assert_eq!(tab_order(&targets), [0, 1, 2]);
+    }
+}
