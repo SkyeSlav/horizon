@@ -1531,10 +1531,20 @@ fn qualify_self_sig(
 /// or a `Box`/`Rc`/`Arc` needs no bound and gets none.
 fn sized_self(sig: &mut syn::Signature) {
     struct ByValue(bool);
+    impl ByValue {
+        /// Behind a reference or pointer a bare `Self` may stay unsized, but a container
+        /// around it (`&Option<Self>`) still needs the bound.
+        fn visit_pointee(&mut self, ty: &syn::Type) {
+            if !matches!(ty, syn::Type::Path(path) if path.path.is_ident("Self")) {
+                syn::visit::Visit::visit_type(self, ty);
+            }
+        }
+    }
     impl<'ast> syn::visit::Visit<'ast> for ByValue {
         fn visit_type(&mut self, ty: &'ast syn::Type) {
             match ty {
-                syn::Type::Reference(_) | syn::Type::Ptr(_) => {}
+                syn::Type::Reference(reference) => self.visit_pointee(&reference.elem),
+                syn::Type::Ptr(ptr) => self.visit_pointee(&ptr.elem),
                 syn::Type::Path(path) if path.path.is_ident("Self") => self.0 = true,
                 syn::Type::Path(path)
                     if path.path.segments.last().is_some_and(|segment| {
@@ -1549,10 +1559,14 @@ fn sized_self(sig: &mut syn::Signature) {
             }
         }
     }
-    let mut by_value = ByValue(
-        sig.receiver()
-            .is_some_and(|receiver| receiver.reference.is_none()),
-    );
+    let mut by_value = ByValue(false);
+    if let Some(receiver) = sig.receiver() {
+        if receiver.reference.is_some() {
+            by_value.visit_pointee(&receiver.ty);
+        } else {
+            syn::visit::Visit::visit_type(&mut by_value, &receiver.ty);
+        }
+    }
     for input in &sig.inputs {
         if let syn::FnArg::Typed(typed) = input {
             syn::visit::Visit::visit_type(&mut by_value, &typed.ty);
@@ -1564,11 +1578,13 @@ fn sized_self(sig: &mut syn::Signature) {
     }
     let clause = sig.generics.make_where_clause();
     let already = clause.predicates.iter().any(|predicate| {
-        predicate
-            .to_token_stream()
-            .to_string()
-            .replace(' ', "")
-            .contains("Self:Sized")
+        matches!(predicate, syn::WherePredicate::Type(predicate)
+            if matches!(&predicate.bounded_ty, syn::Type::Path(path) if path.path.is_ident("Self"))
+                && predicate.bounds.iter().any(|bound| matches!(bound,
+                    syn::TypeParamBound::Trait(trait_bound)
+                        if matches!(trait_bound.modifier, syn::TraitBoundModifier::None)
+                            && trait_bound.path.segments.last()
+                                .is_some_and(|segment| segment.ident == "Sized"))))
     });
     if !already {
         clause.predicates.push(syn::parse_quote!(Self: Sized));
@@ -3084,6 +3100,37 @@ mod census {
         assert_eq!(
             declared(syn::parse_quote!(fn next(&self) -> Option<Self> where Self: Sized)),
             "fnnext(&self)->Option<Self>whereSelf:Sized"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn next(&self) -> Option<Self> where Self: Clone + Sized)),
+            "fnnext(&self)->Option<Self>whereSelf:Clone+Sized"
+        );
+        // A trait whose name merely starts with `Sized` is not the bound.
+        assert_eq!(
+            declared(syn::parse_quote!(fn next(&self) -> Option<Self> where Self: SizedMarker)),
+            "fnnext(&self)->Option<Self>whereSelf:SizedMarker,Self:Sized"
+        );
+        // A boxed receiver may stay unsized; a bare one may not.
+        assert_eq!(
+            declared(syn::parse_quote!(fn boxed(self: Box<Self>) -> bool)),
+            "fnboxed(self:Box<Self>)->bool"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn owned(self) -> bool)),
+            "fnowned(self)->boolwhereSelf:Sized"
+        );
+        // A container behind a reference or pointer still needs the bound.
+        assert_eq!(
+            declared(syn::parse_quote!(fn peek(&self) -> &Option<Self>)),
+            "fnpeek(&self)->&Option<Self>whereSelf:Sized"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn peek(&self) -> *const Option<Self>)),
+            "fnpeek(&self)->*constOption<Self>whereSelf:Sized"
+        );
+        assert_eq!(
+            declared(syn::parse_quote!(fn peek(&self) -> *const Self)),
+            "fnpeek(&self)->*constSelf"
         );
     }
 }
