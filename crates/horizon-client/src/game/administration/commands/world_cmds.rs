@@ -8,6 +8,7 @@ use horizon_client::{
     mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize, spawn_rules},
     text::{self, Text},
 };
+use horizon_core::geometry::trig;
 use horizon_core::nbt::Tag;
 use horizon_core::random::RandomSource;
 use horizon_protocol::packets::play::{self, Clientbound as C};
@@ -2638,19 +2639,13 @@ fn text_error(key: &str, args: &[Text]) -> horizon_client::command::CommandError
 /// `Entity.lookAt`: yaw and pitch from `from` towards `to`, the yaw wrapped
 /// to -180..180 as `Mth.wrapDegrees` does.
 pub(super) fn look_at(from: [f64; 3], to: [f64; 3]) -> [f32; 2] {
-    let fx = from[0] as f32;
-    let fy = from[1] as f32;
-    let fz = from[2] as f32;
-    let tx = to[0] as f32;
-    let ty = to[1] as f32;
-    let tz = to[2] as f32;
-    let (dx, dy, dz) = (tx - fx, ty - fy, tz - fz);
+    let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
     let horizontal = (dx * dx + dz * dz).sqrt();
-    // `Entity.lookAt` turns radians to degrees with the float constant
-    // `57.2957763671875`, not `Math.toDegrees`.
-    let pitch = wrap_degrees(-(dy.atan2(horizontal) * 57.295_776_f32) as f32);
-    let yaw = (dz.atan2(dx) * 57.295_776_f32) as f32 - 90.0;
-    [wrap_degrees(yaw), pitch]
+    // `Entity.lookAt`: `Mth.atan2` times the folded `Mth.RAD_TO_DEG`, cast
+    // to float, then `Mth.wrapDegrees`, as `CommandSourceStack.facing` does.
+    let pitch = wrap_degrees(-trig::atan2_degrees(dy, horizontal));
+    let yaw = wrap_degrees(trig::atan2_degrees(dz, dx) - 90.0);
+    [yaw, pitch]
 }
 
 #[path = "attribute_gear.rs"]
