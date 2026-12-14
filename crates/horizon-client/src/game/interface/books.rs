@@ -722,10 +722,8 @@ impl Game<'_> {
                 }
                 Some(key) if self.book_title_key(key) => {}
                 _ => {
-                    if typing_allowed {
-                        if let Some(typed) = text {
-                            self.book_title_insert(typed);
-                        }
+                    if typing_allowed && let Some(typed) = text {
+                        self.book_title_insert(typed);
                     }
                 }
             },
@@ -746,10 +744,8 @@ impl Game<'_> {
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) if typing_allowed => self.page_insert("\n"),
                 Some(key) if self.book_page_key(key) => {}
                 _ => {
-                    if typing_allowed {
-                        if let Some(typed) = text {
-                            self.page_insert(typed);
-                        }
+                    if typing_allowed && let Some(typed) = text {
+                        self.page_insert(typed);
                     }
                 }
             },
@@ -766,10 +762,8 @@ impl Game<'_> {
                     self.book_title_insert(&text);
                 }
             }
-            Some(BookScreen::Edit { .. }) => {
-                if typing_allowed {
-                    self.page_insert(&text);
-                }
+            Some(BookScreen::Edit { .. }) if typing_allowed => {
+                self.page_insert(&text);
             }
             _ => {}
         }

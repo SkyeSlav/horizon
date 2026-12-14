@@ -140,9 +140,9 @@ pub(super) fn act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Cont
 fn editor_act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context) -> Act {
     match (nav, focus) {
         (Nav::Tab { forward }, _) => tab_step(targets, focus.map(|t| t.rect), forward).map_or(Act::Pass, Act::Focus),
-        (Nav::Arrow(b), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
+        (Nav::Arrow(_), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
-        (Nav::Arrow(b), None) => Act::Pass,
+        (Nav::Arrow(_), None) => Act::Pass,
         (Nav::Select, _) if ctx.typing => Act::Pass,
         (Nav::Select, None) => Act::Pass,
         (Nav::Select, Some(t)) => match t.kind {

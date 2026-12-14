@@ -113,7 +113,7 @@ impl Game<'_> {
         }
         let ctx = key_focus::Context {
             slider_edit,
-            typing: self.edit_box_focused() || (self.active_editor_overlay().is_some() && focus.map_or(true, |f| f.kind == Kind::Field)),
+            typing: self.edit_box_focused() || (self.active_editor_overlay().is_some() && focus.is_none_or(|f| f.kind == Kind::Field)),
             rows_take_enter: self.title.as_ref().is_some_and(|t| t.list_focused()),
             gui: self.gui_size(),
             editor: self.active_editor_overlay().is_some(),
