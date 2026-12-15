@@ -79,7 +79,7 @@ mod tests {
                 waypoint_operation::UNTRACK
             },
             id: WaypointId::Uuid(0x8315),
-            style: "minecraft:default".into(),
+            style: mod_api::Identifier::parse("minecraft:default").unwrap(),
             color: None,
             target: WaypointTarget::Block([40, 64, 40]),
         });
