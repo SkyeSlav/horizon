@@ -1,8 +1,11 @@
 //! Sleep: `tell_sleeper` and `tick_sleep`.
 //! Ported from game.rs lines 7690-8052.
 
-use super::Game;
+use super::{
+    Game, Instant, Mapping, Screen, Vec3, tick_sleep_timer,
+};
 
+impl Game<'_> {
 /// A translated message for the player the game acts for: `overlay` is
 /// `sendOverlayMessage` (the action bar), else `sendSystemMessage` (chat).
 /// A guest gets a packet, so its own client translates it.
@@ -99,4 +102,4 @@ pub(super) fn tick_sleep(&mut self) {
         // SleepStatus.removeAllSleepers: waking everyone is not announced.
         self.sleep_seen.1 = 0;
     }
-}
+}}

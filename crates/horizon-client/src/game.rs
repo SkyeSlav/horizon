@@ -7957,7 +7957,8 @@ impl Game<'_> {
             }
         }
     }
-    }    /// Copy the live player and world state into the `Level` that gets saved.
+
+    /// Copy the live player and world state into the `Level` that gets saved.
     pub(super) fn sync_level(&mut self) {
         self.level.player_impulse = self.player.as_ref().map(|p| p.impulse);
         self.level.player_fall_particles = self
