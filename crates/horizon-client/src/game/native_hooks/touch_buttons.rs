@@ -65,7 +65,7 @@ impl Game<'_> {
             .renderer
             .as_ref()
             .map_or([1280, 720], |r| [r.config.width, r.config.height]);
-        width as f32 / height as f32
+        touch_aspect_for(width, height)
     }
 }
 
@@ -115,6 +115,12 @@ fn merged_touch_buttons<'a>(
     for (owner, spec) in specs {
         if merged.len() >= MAX_TOUCH_BUTTONS {
             break;
+        }
+        // Registration refuses an out-of-range placement. Keep the same
+        // invariant at the merge, so no other construction path can feed an
+        // oversized or invisible mod button to the touch controls.
+        if spec.check().is_err() {
+            continue;
         }
         // An explicit `key.keyboard.*` or `action:*` token is taken
         // literally, even when this mod registered a mapping of that name.
@@ -191,11 +197,25 @@ fn merge_touch_settings(
 }
 
 fn to_render_placement(placement: mod_api::TouchPlacement) -> Placement {
-    Placement {
+    let mut placement = Placement {
         center: placement.center,
         size: placement.size,
         opacity: placement.opacity,
-    }
+    };
+    // The same range the player's saved placements are brought into. The
+    // registration check refuses anything outside it; this is the merge's
+    // backstop for the size and centre.
+    placement.sanitize();
+    placement
+}
+
+/// The aspect for a renderer surface, mirroring `TouchControls::viewport`
+/// and `TouchControls::aspect`: each dimension counts as at least one pixel,
+/// and a non-positive result falls back to 16/9. A zero dimension therefore
+/// cannot make the placement clamp's bounds NaN.
+fn touch_aspect_for(width: u32, height: u32) -> f32 {
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    if aspect > 0.0 { aspect } else { 16.0 / 9.0 }
 }
 
 /// A merged button's placement for the current mode: its saved placement,
@@ -508,6 +528,69 @@ mod tests {
         // Mirrored to 0.01, then clamped to half the button's width from the edge.
         assert!((placement.center[0] - 0.1125).abs() < 1e-6);
         assert_eq!(placement.center[1], 0.5);
+    }
+
+    #[test]
+    fn out_of_range_mod_placements_never_merge() {
+        let owned = owned_with(vec![]);
+        let placed = |id: &str, key: &str, placement| {
+            (
+                "first",
+                TouchButtonSpec::new(id, key, "Button").placements([placement; 3]),
+            )
+        };
+        let specs = [
+            placed(
+                "huge",
+                "key.keyboard.a",
+                mod_api::TouchPlacement::new(0.5, 0.5, 1.0, 0.65),
+            ),
+            placed(
+                "edge",
+                "key.keyboard.b",
+                mod_api::TouchPlacement::new(0.0, 1.0, 0.1, 0.65),
+            ),
+            placed(
+                "invisible",
+                "key.keyboard.c",
+                mod_api::TouchPlacement::new(0.5, 0.5, 0.1, 0.0),
+            ),
+            placed(
+                "largest",
+                "key.keyboard.d",
+                mod_api::TouchPlacement::new(0.025, 0.975, 0.45, 1.0),
+            ),
+        ];
+        let merged = merged_touch_buttons(&owned, &specs, resolve_known);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].button.key, "key.keyboard.d");
+        assert_eq!(merged[0].button.layouts[0].center, [0.025, 0.975]);
+        assert_eq!(merged[0].button.layouts[0].size, 0.45);
+        assert_eq!(merged[0].button.layouts[0].opacity, 1.0);
+    }
+
+    #[test]
+    fn a_zero_dimension_surface_has_a_finite_aspect() {
+        assert_eq!(touch_aspect_for(1280, 720), 16.0 / 9.0);
+        assert_eq!(touch_aspect_for(0, 720), 1.0 / 720.0);
+        assert_eq!(touch_aspect_for(1280, 0), 1280.0);
+        assert_eq!(touch_aspect_for(0, 0), 1.0);
+
+        let owned = TouchSettings::default();
+        let button = CustomButton {
+            key: "key.keyboard.z".to_owned(),
+            layouts: [Placement::new(0.8, 0.6, 0.2); 3],
+            label: None,
+        };
+        let placement = effective_touch_placement(
+            &button,
+            &owned,
+            LayoutMode::Crosshair,
+            touch_aspect_for(0, 720),
+        );
+        assert!(placement.center.iter().all(|c| c.is_finite()));
+        assert!(placement.size.is_finite());
+        assert_eq!(placement.center[0], 0.5);
     }
 
     #[test]

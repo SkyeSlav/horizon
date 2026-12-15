@@ -27,8 +27,10 @@ pub enum TouchMode {
 
 /// Where one touch button sits on the screen, in one layout mode: its centre as a
 /// fraction of the surface width (x) and height (y), its size as a fraction of the
-/// surface height, and its opacity. The game clamps what it draws to the screen,
-/// as it does the player's own buttons.
+/// surface height, and its opacity. A registered placement follows the player's
+/// layout range: each centre coordinate is 0.025..=0.975, size is 0.045..=0.45,
+/// and opacity is above 0.0 and at most 1.0. The game also clamps what it draws
+/// to the screen, as it does the player's own buttons.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -37,7 +39,7 @@ pub struct TouchPlacement {
     pub center: [f32; 2],
     /// Button size as a fraction of the surface height.
     pub size: f32,
-    /// Opacity of the button, 0.0 (invisible) to 1.0 (opaque).
+    /// Opacity of the button, above 0.0 (visible) to 1.0 (opaque).
     pub opacity: f32,
 }
 
@@ -88,8 +90,9 @@ pub enum TouchButtonError {
     EmptyLabel,
     /// The key is empty.
     EmptyKey,
-    /// A placement is outside the screen, has a non-positive size, or an opacity
-    /// outside 0.0..=1.0.
+    /// A placement is outside the player's layout range: a centre coordinate
+    /// outside 0.025..=0.975, a size outside 0.045..=0.45, or an opacity that
+    /// is not above 0.0 and at most 1.0.
     InvalidPlacement,
 }
 
@@ -164,10 +167,9 @@ impl TouchButtonSpec {
                 let centre_ok = placement
                     .center
                     .iter()
-                    .all(|c| (0.0..=1.0).contains(c));
-                let size_ok = placement.size.is_finite() && placement.size > 0.0 && placement.size <= 1.0;
-                let opacity_ok =
-                    placement.opacity.is_finite() && (0.0..=1.0).contains(&placement.opacity);
+                    .all(|c| (0.025..=0.975).contains(c));
+                let size_ok = (0.045..=0.45).contains(&placement.size);
+                let opacity_ok = placement.opacity > 0.0 && placement.opacity <= 1.0;
                 if !(centre_ok && size_ok && opacity_ok) {
                     return Err(TouchButtonError::InvalidPlacement);
                 }
@@ -281,9 +283,29 @@ mod tests {
             bad(TouchPlacement::new(f32::NAN, 0.5, 0.1, 0.65)),
             Err(TouchButtonError::InvalidPlacement)
         );
+        for placement in [
+            TouchPlacement::new(0.0, 0.5, 0.1, 0.65),
+            TouchPlacement::new(1.0, 0.5, 0.1, 0.65),
+            TouchPlacement::new(0.5, 0.024, 0.1, 0.65),
+            TouchPlacement::new(0.5, 0.976, 0.1, 0.65),
+            TouchPlacement::new(0.5, 0.5, 0.044, 0.65),
+            TouchPlacement::new(0.5, 0.5, 0.451, 0.65),
+            TouchPlacement::new(0.5, 0.5, 1.0, 0.65),
+            TouchPlacement::new(0.5, 0.5, 0.1, 0.0),
+        ] {
+            assert_eq!(
+                bad(placement),
+                Err(TouchButtonError::InvalidPlacement),
+                "{placement:?}"
+            );
+        }
         assert_eq!(
             TouchButtonSpec::new("zoom-2_x", "zoom", "Zoom")
-                .placements([TouchPlacement::new(0.8, 0.6, 0.1, 0.65); 3])
+                .placements([
+                    TouchPlacement::new(0.025, 0.975, 0.045, 1.0),
+                    TouchPlacement::new(0.975, 0.025, 0.45, 0.65),
+                    TouchPlacement::new(0.8, 0.6, 0.1, 0.65),
+                ])
                 .check(),
             Ok(())
         );
