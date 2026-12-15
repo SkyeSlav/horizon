@@ -225,21 +225,21 @@ pub fn attributes(items: &Items, m: &Mob, stack: &ItemStack, slot: Slot) -> (f64
             "minecraft:armor",
             f64::from(m.kind.armor),
             slot,
-            named.as_ref().map(|g| g),
+            named.as_ref(),
         ),
         equip::attribute_with(
             modifiers,
             "minecraft:armor_toughness",
             f64::from(m.kind.armor_toughness),
             slot,
-            named.as_ref().map(|g| g),
+            named.as_ref(),
         ),
         equip::attribute_with(
             modifiers,
             "minecraft:attack_damage",
             f64::from(m.attrs.attack_damage),
             slot,
-            named.as_ref().map(|g| g),
+            named.as_ref(),
         ),
     )
 }
