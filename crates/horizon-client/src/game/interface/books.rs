@@ -23,6 +23,7 @@ use horizon_client::{
     ui,
     widgets::{self, Narratable, ScreenInfo},
 };
+use super::key_focus::editor_typing_allowed;
 use horizon_core::nbt::Tag;
 use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
@@ -693,6 +694,11 @@ impl Game<'_> {
     /// A key and the text it typed in the open book (the keyboard, or a
     /// controller's on-screen keyboard).
     pub(super) fn book_input(&mut self, key: Option<KeyCode>, text: Option<&str>) {
+        let typing_allowed = editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind));
+        if let Some(BookScreen::Edit { title_edit, page_edit, .. }) = self.book.as_mut() {
+            title_edit.focused = typing_allowed;
+            page_edit.focused = typing_allowed;
+        }
         match self.book.as_mut() {
             Some(BookScreen::View { .. }) => match key {
                 Some(KeyCode::Escape) => self.close_book(),
@@ -705,19 +711,18 @@ impl Game<'_> {
                 // `shouldCloseOnEsc`: Escape is `Screen.onClose`, which closes
                 // the whole book and saves nothing.
                 Some(KeyCode::Escape) => self.close_book(),
-                // `BookSignScreen.keyPressed` signs whenever the title box is
-                // not empty, blank or not, and trims the title on send.
+                // `BookSignScreen` signs when typing is allowed and title is non-empty.
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
-                    let empty = self.book.as_ref().is_some_and(
-                        |b| matches!(b, BookScreen::Edit { title, .. } if title.is_empty()),
+                    let title_non_empty = self.book.as_ref().is_some_and(
+                        |b| matches!(b, BookScreen::Edit { title, .. } if !title.is_empty()),
                     );
-                    if !empty {
+                    if typing_allowed && title_non_empty {
                         self.save_book(true);
                     }
                 }
                 Some(key) if self.book_title_key(key) => {}
                 _ => {
-                    if let Some(typed) = text {
+                    if typing_allowed && let Some(typed) = text {
                         self.book_title_insert(typed);
                     }
                 }
@@ -736,10 +741,10 @@ impl Game<'_> {
                 Some(edge @ (KeyCode::Home | KeyCode::End)) if !self.has_control_down() => {
                     self.book_line_edge(edge == KeyCode::End)
                 }
-                Some(KeyCode::Enter | KeyCode::NumpadEnter) => self.page_insert("\n"),
+                Some(KeyCode::Enter | KeyCode::NumpadEnter) if typing_allowed => self.page_insert("\n"),
                 Some(key) if self.book_page_key(key) => {}
                 _ => {
-                    if let Some(typed) = text {
+                    if typing_allowed && let Some(typed) = text {
                         self.page_insert(typed);
                     }
                 }
@@ -750,10 +755,22 @@ impl Game<'_> {
     /// Typing for `horizon-ctl type` (`\n` is a line break).
     pub(super) fn book_type(&mut self, text: &str) {
         let text = text.replace("\\n", "\n");
+        let typing_allowed = editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind));
         match self.book.as_mut() {
-            Some(BookScreen::Edit { signing: true, .. }) => self.book_title_insert(&text),
-            Some(BookScreen::Edit { .. }) => self.page_insert(&text),
+            Some(BookScreen::Edit { signing: true, .. }) => {
+                if typing_allowed {
+                    self.book_title_insert(&text);
+                }
+            }
+            Some(BookScreen::Edit { .. }) if typing_allowed => {
+                self.page_insert(&text);
+            }
             _ => {}
+        }
+        // Sync narratable focused state: typing accepted when focus is not on a Button
+        if let Some(BookScreen::Edit { title_edit, page_edit, .. }) = self.book.as_mut() {
+            title_edit.focused = typing_allowed;
+            page_edit.focused = typing_allowed;
         }
     }
     /// `BookSignScreen.keyPressed` on the title box.
@@ -1746,12 +1763,23 @@ impl Game<'_> {
                         false,
                     );
                 }
+                let sign_enabled = !horizon_core::java_character::is_blank(title);
+                if sign_enabled {
+                    widgets::target_as(
+                        [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                widgets::target_as(
+                    [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
                 button(
                     batch,
                     w / 2.0 - 100.0,
                     98.0,
                     &tr("book.finalizeButton", "Sign and Close"),
-                    !horizon_core::java_character::is_blank(title),
+                    sign_enabled,
                 );
                 action_button(
                     batch,
@@ -1776,6 +1804,18 @@ impl Game<'_> {
                     let rect = [((w - 114.0) / 2.0).floor() - 8.0, 28.0, 122.0, 134.0];
                     Narratable::edit_box("", pages[*page].clone(), rect).focused(page_edit.focused)
                 });
+                // Page back button: only when page > 0
+                if *page > 0 {
+                    widgets::target_as(
+                        [left + 43.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                // Page forward button: always in Edit mode
+                widgets::target_as(
+                    [left + 116.0, top + 157.0, 23.0, 13.0],
+                    widgets::Kind::Button,
+                );
                 page_narratables(*page > 0, true, false);
                 indicator(batch, *page, pages.len());
                 let text = &pages[*page];
@@ -1829,6 +1869,14 @@ impl Game<'_> {
                     );
                 }
                 page_buttons(batch, *page > 0, true);
+                widgets::target_as(
+                    [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
+                widgets::target_as(
+                    [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                    widgets::Kind::Button,
+                );
                 button(
                     batch,
                     w / 2.0 - 100.0,
@@ -1857,6 +1905,18 @@ impl Game<'_> {
                 // (forward, then back).
                 page_narratables(*page > 0, *page + 1 < pages.len(), true);
                 indicator(batch, *page, pages.len());
+                if *page > 0 {
+                    widgets::target_as(
+                        [left + 43.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    );
+                }
+                if *page + 1 < pages.len() {
+                    widgets::target_as(
+                        [left + 116.0, top + 157.0, 23.0, 13.0],
+                        widgets::Kind::Button,
+                    )
+                }
                 if let Some(text) = pages.get(*page) {
                     for (i, line) in self.page_lines(text).iter().take(LINES).enumerate() {
                         batch.text_styled(
@@ -1870,9 +1930,17 @@ impl Game<'_> {
                     }
                 }
                 page_buttons(batch, *page > 0, *page + 1 < pages.len());
-                // LecternScreen.createMenuControls: Done and Take Book only with
-                // build permission, else BookViewScreen's wide Done.
+                // LecternScreen.createMenuControls: Done and Take Book only with build permission, else BookViewScreen wide Done
                 if lectern.is_some() && self.may_build() {
+                    widgets::target_as(
+                        [w / 2.0 - 100.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                    widgets::target_as(
+                        [w / 2.0 + 2.0, 196.0, 98.0, 20.0],
+                        widgets::Kind::Button,
+                    );
+                    // Done button
                     action_button(
                         batch,
                         widgets::Action::Done,
@@ -1888,12 +1956,17 @@ impl Game<'_> {
                         true,
                     );
                 } else {
+                    // Wide Done for non-lectern view
                     action_button(
                         batch,
                         widgets::Action::Done,
                         (w - 200.0) / 2.0,
                         200.0,
                         &tr("gui.done", "Done"),
+                    );
+                    widgets::target_as(
+                        [(w - 200.0) / 2.0, 196.0, 200.0, 20.0],
+                        widgets::Kind::Button,
                     );
                 }
                 // HoveredTextEffects.TOOLTIP_AND_CURSOR: the hovered words' hover

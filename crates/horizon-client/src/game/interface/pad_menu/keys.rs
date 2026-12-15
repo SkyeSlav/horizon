@@ -36,7 +36,7 @@ impl Game<'_> {
     /// button being bound, the credits, the on-screen keyboard.
     fn key_focus_blocked(&self) -> bool {
         if self.active_editor_overlay().is_some() {
-            return self.pad_keyboard_captures() || self.pad_typing();
+            return self.pad_keyboard_captures();
         }
         let playing_screen = |screen| self.title.is_none() && self.screen == screen;
         self.pad_keyboard_captures()
@@ -113,9 +113,10 @@ impl Game<'_> {
         }
         let ctx = key_focus::Context {
             slider_edit,
-            typing: self.edit_box_focused(),
+            typing: self.edit_box_focused() || (self.active_editor_overlay().is_some() && focus.is_none_or(|f| f.kind == Kind::Field)),
             rows_take_enter: self.title.as_ref().is_some_and(|t| t.list_focused()),
             gui: self.gui_size(),
+            editor: self.active_editor_overlay().is_some(),
         };
         let act = key_focus::act(nav, focus, &targets, ctx);
         if act == Act::Pass {
