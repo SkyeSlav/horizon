@@ -416,8 +416,15 @@ impl Game<'_> {
     }
     pub(super) fn draw_inventory_slots(&mut self, batch: &mut HudBatch, ox: f32, oy: f32) {
         let drag = self.drag_view();
+        // Container slots are focus targets where the pad could reach them
+        // before: the inventory screen and the creative inventory tab.
+        // Station containers draw through here too and keep no slot targets.
+        let focusable = self.screen == Screen::Inventory || self.creative_inventory_open();
         for i in self.slots() {
             let (sx, sy) = self.slot_position(i);
+            if focusable {
+                widgets::target_as([ox + sx, oy + sy, 16.0, 16.0], widgets::Kind::Slot);
+            }
             if i == 504 && self.offhand.is_none() {
                 batch.sprite(
                     &self.gui.atlas,
