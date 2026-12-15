@@ -658,7 +658,7 @@ pub fn equipment_modifiers(
         let own = crate::item_attributes::attribute_modifiers(&stack, items)
             .iter()
             .filter(|row| {
-                let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
+                let named = NamedSlotGroup::new(row.slot.clone(), row.coverage.clone()).ok();
                 equip::group_matches(&row.slot, slot, named.as_ref())
             })
             .map(|row| {
@@ -676,7 +676,7 @@ pub fn equipment_modifiers(
             .modifier_rows(&stack)
             .into_iter()
             .filter(|row| {
-                let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
+                let named = NamedSlotGroup::new(row.slot.clone(), row.coverage.clone()).ok();
                 equip::group_matches(&row.slot, slot, named.as_ref())
             })
             .map(|row| {

@@ -714,6 +714,7 @@ fn apply_item(
         amount,
         operation,
         slot: group,
+        ..
     } in crate::item_attributes::attribute_modifiers(stack, items).iter()
     {
         if modifier_applies(group, slot_name) {

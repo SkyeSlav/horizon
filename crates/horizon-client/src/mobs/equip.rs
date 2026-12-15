@@ -281,17 +281,19 @@ pub fn attribute_with(
         amount,
         operation,
         slot: group,
+        coverage,
         ..
     } in modifiers
     {
-        // Rows store only the group name, so a named row without explicit
-        // coverage counts in every slot, as in finalize; an explicit
-        // coverage for the same name narrows it.
+        // Coverage carried on the row narrows a named group to its
+        // covered slots; without it a named row counts in every slot,
+        // as in finalize. An explicit coverage for the same name also
+        // narrows it.
         let row_named;
         let effective = match named {
-            Some(g) if g.as_str() == group => Some(g),
+            Some(g) if g.as_str() == group && coverage.is_none() => Some(g),
             _ => {
-                row_named = NamedSlotGroup::new(group.clone(), None).ok();
+                row_named = NamedSlotGroup::new(group.clone(), coverage.clone()).ok();
                 row_named.as_ref()
             }
         };
@@ -655,6 +657,32 @@ mod tests {
                 Some(&ring)
             ),
             0.0
+        );
+        // Coverage carried on the row itself narrows it with no explicit
+        // named group passed, as gear and looting evaluate it.
+        let covered = [
+            entry("minecraft:attack_damage", 5.0, "add_value", "curios:ring")
+                .with_coverage(Some([EquipmentSlot::OffHand].into_iter().collect())),
+        ];
+        assert_eq!(
+            attribute_with(
+                &covered,
+                "minecraft:attack_damage",
+                1.0,
+                Slot::MainHand,
+                None
+            ),
+            1.0
+        );
+        assert_eq!(
+            attribute_with(
+                &covered,
+                "minecraft:attack_damage",
+                1.0,
+                Slot::OffHand,
+                None
+            ),
+            6.0
         );
         // Without explicit coverage a named row counts in every slot, the
         // same applicability ranking and melee damage read.

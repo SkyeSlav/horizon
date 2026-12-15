@@ -1766,6 +1766,7 @@ impl Game<'_> {
                 amount,
                 operation: op,
                 slot: group,
+                ..
             } in self.stations().enchantments.modifier_rows(stack)
             {
                 if super::equipment_modifier_applies(&group, slot) {

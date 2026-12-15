@@ -147,6 +147,7 @@ impl Game<'_> {
                 amount,
                 operation: op,
                 slot: group,
+                ..
             } in horizon_client::item_attributes::attribute_modifiers(stack, world_items!(self))
                 .iter()
             {
