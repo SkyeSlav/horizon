@@ -50,6 +50,9 @@ pub(super) struct RecipeTables {
     /// The types that came before the player did: the mods hear of them
     /// once the helpers can answer (`recipes_received_now`).
     received: Option<Vec<String>>,
+    /// A recipe book change that was requested while the player was absent;
+    /// fire once player exists on retry.
+    changed_pending: bool,
 }
 
 #[cfg(test)]
@@ -593,6 +596,8 @@ impl Game<'_> {
         if self.player.is_some() {
             self.native_recipe_book_changed();
             self.build_screen();
+        } else {
+            self.recipe_tables.changed_pending = true;
         }
     }
     /// `native_recipes_received` for the types that came, once the window
@@ -604,6 +609,10 @@ impl Game<'_> {
         {
             self.native_recipes_received(&types);
             self.build_screen();
+        }
+        if self.player.is_some() && self.recipe_tables.changed_pending {
+            self.recipe_tables.changed_pending = false;
+            self.recipe_book_changed_now();
         }
     }
     /// A `horizon:recipe_content` part the server sent the window. On the
