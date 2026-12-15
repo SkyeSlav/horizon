@@ -313,15 +313,23 @@ pub struct ClientPlayerSkin {
     pub uuid: u128,
     /// The skin texture path as the Tab overlay draws it: a downloaded skin (`skins/<hash>`) or
     /// the profile's default (`entity/player/{slim,wide}/<name>`). Draw the face with a blit of
-    /// uv [8, 8], src [8, 8] over tex [64, 64], then the hat at uv [40, 8].
+    /// uv [8, 8], src [8, 8] over tex [64, 64], then the hat at uv [40, 8] when `show_hat`.
     pub skin: String,
     /// Whether the skin uses the slim (Alex) model.
     pub slim: bool,
+    /// Whether the Tab overlay draws the skin's hat layer for this player
+    /// (`PlayerInfo.showHat`).
+    pub show_hat: bool,
 }
 
 impl ClientPlayerSkin {
     /// A player's skin from its parts.
-    pub fn new(uuid: u128, skin: String, slim: bool) -> Self {
-        Self { uuid, skin, slim }
+    pub fn new(uuid: u128, skin: String, slim: bool, show_hat: bool) -> Self {
+        Self {
+            uuid,
+            skin,
+            slim,
+            show_hat,
+        }
     }
 }
