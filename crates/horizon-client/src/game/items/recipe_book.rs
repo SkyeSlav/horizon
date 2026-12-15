@@ -2519,6 +2519,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn remote_recipe_book_add_remove_fires_once_per_packet() {
+        use crate::game::Screen;
         use mod_api::{ClientHost, Hooks, ModEntry, RecipeBookChangedEvent};
         use std::sync::{
             Arc,
@@ -2532,8 +2533,11 @@ mod tests {
             }
         }
         let delivered = Arc::new(AtomicUsize::new(0));
-        let mods: mod_api::Mods =
-            vec![ModEntry::new("listener", Box::new(Listener(delivered.clone())))].into();
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "listener",
+            Box::new(Listener(delivered.clone())),
+        )]
+        .into();
         mod_platform::testing::with_mods(mods, || {
             crate::game::native_entity_refs::tests::with_client_game(|game| {
                 let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
