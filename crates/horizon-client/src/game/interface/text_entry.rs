@@ -24,9 +24,11 @@ impl Game<'_> {
     /// keep the chat-only gate (Screen::Chat, no prompt, no editor overlay, then chat_key_code
     /// with Tab, ArrowUp, ArrowDown).
     /// Returns false when the entry was suggestion navigation, a prompt
-    /// covered the field, or a mod hook consumed the key: the caller then
-    /// leaves the keyboard as it is. The caller sends entry only while a
-    /// field has focus; nothing here opens or closes a keyboard.
+    /// covered the field, or an editor overlay consumed the key via
+    /// `screen_key_pressed`: the caller then leaves the keyboard as it is.
+    /// For mod fields, the hook may still return true and dismiss through
+    /// the pad caller. The caller sends entry only while a field has focus;
+    /// nothing here opens or closes a keyboard.
     pub(super) fn text_entry(&mut self, entry: TextEntry<'_>) -> bool {
         use TextEntry::*;
         let (key, text) = match entry {
