@@ -257,12 +257,20 @@ fn a_dead_creative_guest_throws_a_stack_out_of_the_creative_screen() {
             host.play.entry(1).or_default();
             item
         };
-        game.lan_guest_packet(
-            1,
-            S::SetCreativeModeSlot(play::SetCreativeModeSlot { slot: -1, item }),
-        );
-        assert_eq!(game.dropped.len(), 1, "the thrown stack dropped");
-        assert_eq!(&*game.dropped[0].stack.item, "minecraft:stone");
-        assert_eq!(game.dropped[0].stack.count, 2);
+        // Before and after the body's removal tick alike: vanilla drops
+        // both, so send the throw twice and expect two item entities.
+        for expected in 1..=2 {
+            game.lan_guest_packet(
+                1,
+                S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                    slot: -1,
+                    item: item.clone(),
+                }),
+            );
+            assert_eq!(game.dropped.len(), expected, "the thrown stack dropped");
+            let dropped = game.dropped.last().unwrap();
+            assert_eq!(&*dropped.stack.item, "minecraft:stone");
+            assert_eq!(dropped.stack.count, 2);
+        }
     });
 }
