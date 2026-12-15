@@ -584,6 +584,16 @@ impl Game<'_> {
         self.recipe_tables.received = None;
         self.recipe_tables.tables = None;
         self.forget_book();
+        self.recipe_book_changed_now();
+    }
+    /// The client's recipe book entries have changed (added, replaced, removed, or renumbered),
+    /// including on join, on recipe reload, and when recipes arrive from the server.
+    /// Fires once per applied book update. Client-side.
+    pub(super) fn recipe_book_changed_now(&mut self) {
+        if self.player.is_some() {
+            self.native_recipe_book_changed();
+            self.build_screen();
+        }
     }
     /// `native_recipes_received` for the types that came, once the window
     /// has its player: the recipes of a join come before it, and the helpers
@@ -627,6 +637,7 @@ impl Game<'_> {
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
                 self.recipes_received_now();
+                self.recipe_book_changed_now();
             }
             return;
         }
@@ -670,6 +681,7 @@ impl Game<'_> {
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
                 self.recipes_received_now();
+                self.recipe_book_changed_now();
             }
             Err(e) => log::warn!("Horizon: the server's recipes were not taken: {e}"),
         }
