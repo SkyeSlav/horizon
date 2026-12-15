@@ -58,6 +58,9 @@ pub(super) enum Act {
     ToggleSlider,
     /// Left (-1) or right (1) on a slider that can change: one step.
     Nudge(f32),
+    /// Clear keyboard focus back to the editor (Tab past the only target,
+    /// e.g. sign Done, returns to text editing).
+    ClearFocus,
 }
 
 /// Where the screen is: what `act` reads besides the focus.
@@ -139,7 +142,13 @@ pub(super) fn act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Cont
 /// focused button, passes on Field/none (typing, sign newline, book enter).
 fn editor_act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context) -> Act {
     match (nav, focus) {
-        (Nav::Tab { forward }, _) => tab_step(targets, focus.map(|t| t.rect), forward).map_or(Act::Pass, Act::Focus),
+        (Nav::Tab { forward }, _) => match tab_step(targets, focus.map(|t| t.rect), forward) {
+            // Tab from the only keyboard target (sign Done) clears focus
+            // back to text editing instead of landing on Done again.
+            Some(i) if focus.is_some_and(|f| same(targets[i].rect, f.rect)) => Act::ClearFocus,
+            Some(i) => Act::Focus(i),
+            None => Act::Pass,
+        },
         (Nav::Arrow(_), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
         (Nav::Arrow(_), None) => Act::Pass,
@@ -724,6 +733,15 @@ mod book_target_tests {
             wide_done_target(),      // wide Done (y=196)
         ];
         assert_eq!(tab_order(&targets), [0, 1, 2]);
+    }
+
+    #[test]
+    fn editor_tab_past_only_target_clears_focus() {
+        let done = done_target();
+        let ctx = Context { editor: true, ..CTX };
+        assert_eq!(act(Nav::Tab { forward: true }, Some(done), &[done], ctx), Act::ClearFocus);
+        assert_eq!(act(Nav::Tab { forward: false }, Some(done), &[done], ctx), Act::ClearFocus);
+        assert_eq!(act(Nav::Tab { forward: true }, None, &[done], ctx), Act::Focus(0));
     }
 
     #[test]

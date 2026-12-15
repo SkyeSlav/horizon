@@ -161,6 +161,7 @@ impl Game<'_> {
                 // AbstractButton.keyPressed: onPress, with its click sound.
                 game.pad_click_at(event_loop, focus.center(), false);
             }
+            (Act::ClearFocus, _) => game.pad.menu.focus = None,
             (Act::ToggleSlider, _) => game.pad.menu.slider_edit = !slider_edit,
             (Act::Nudge(sign), Some(focus)) => game.pad_nudge(event_loop, focus, sign),
             _ => {}

@@ -720,6 +720,7 @@ impl Game<'_> {
                         self.save_book(true);
                     }
                 }
+                Some(KeyCode::Backspace | KeyCode::Delete) if !typing_allowed => {}
                 Some(key) if self.book_title_key(key) => {}
                 _ => {
                     if typing_allowed && let Some(typed) = text {
@@ -742,6 +743,7 @@ impl Game<'_> {
                     self.book_line_edge(edge == KeyCode::End)
                 }
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) if typing_allowed => self.page_insert("\n"),
+                Some(KeyCode::Backspace | KeyCode::Delete) if !typing_allowed => {}
                 Some(key) if self.book_page_key(key) => {}
                 _ => {
                     if typing_allowed && let Some(typed) = text {
@@ -827,6 +829,11 @@ impl Game<'_> {
     }
     /// Ctrl+A/C/V/X: the title box while signing, else the page.
     pub(super) fn book_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+        // Cut and Paste change text: gated like typing. Copy and Select All stay.
+        if matches!(shortcut, horizon_client::clipboard::EditShortcut::Cut | horizon_client::clipboard::EditShortcut::Paste)
+            && !editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind)) {
+            return;
+        }
         let signing = matches!(self.book, Some(BookScreen::Edit { signing: true, .. }));
         if signing {
             if let Some(BookScreen::Edit {
@@ -1566,6 +1573,12 @@ impl Game<'_> {
         view: Option<&mod_api::ScreenView<'_>>,
     ) {
         let mut hovered = None;
+        // Focus flags follow keyboard focus transitions (Tab), not only input.
+        let typing_allowed = editor_typing_allowed(self.pad.menu.keyboard, self.pad.menu.focus.map(|f| f.kind));
+        if let Some(BookScreen::Edit { title_edit, page_edit, .. }) = self.book.as_mut() {
+            title_edit.focused = typing_allowed;
+            page_edit.focused = typing_allowed;
+        }
         let Some(book) = &self.book else { return };
         let atlas = &self.gui.atlas;
         let w = batch.width;
