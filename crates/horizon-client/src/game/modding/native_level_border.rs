@@ -130,13 +130,54 @@ mod tests {
                 (game.border.damage_per_block, game.border.safe_zone),
                 (0.5, 3.0)
             );
+            assert_eq!(
+                level.world_border_damage(game),
+                Some((0.5, 3.0)),
+                "damage read after write"
+            );
             assert!(!level.set_world_border_damage(game, -1.0, 3.0));
+            assert_eq!(
+                level.world_border_damage(game),
+                Some((0.5, 3.0)),
+                "refused write leaves read unchanged"
+            );
+            let orig_damage: Option<(f64, f64)> = level.world_border_damage(game);
+            assert!(level.set_world_border_damage(game, 1.5, 6.0));
+            assert_eq!(
+                level.world_border_damage(game),
+                Some((1.5, 6.0)),
+                "damage write works"
+            );
+            level.set_world_border_damage(game, orig_damage.unwrap().0, orig_damage.unwrap().1);
+            assert_eq!(
+                level.world_border_damage(game),
+                orig_damage,
+                "round-trip read equals original"
+            );
             assert!(level.set_world_border_warning(game, 8, 100));
             assert_eq!(
                 (game.border.warning_distance, game.border.warning_time),
                 (8, 100)
             );
+            assert_eq!(
+                level.world_border_warning(game),
+                Some((8, 100)),
+                "warning read after write"
+            );
+            let orig_warning: Option<(i32, i32)> = level.world_border_warning(game);
             assert!(!level.set_world_border_warning(game, -1, 100));
+            assert_eq!(
+                level.world_border_warning(game),
+                Some((8, 100)),
+                "refused write leaves read unchanged"
+            );
+            let _ = level.set_world_border_warning(game, 5, 200);
+            level.set_world_border_warning(game, orig_warning.unwrap().0, orig_warning.unwrap().1);
+            assert_eq!(
+                level.world_border_warning(game),
+                orig_warning,
+                "round-trip read equals original"
+            );
             assert!(!stale.set_world_border_warning(game, 1, 1));
         });
     }

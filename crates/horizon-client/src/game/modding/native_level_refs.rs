@@ -500,6 +500,18 @@ impl Game<'_> {
         self.native_level_world(level)?;
         Some(self.border.bounds())
     }
+    /// `getDamagePerBlock` / `getSafeZone`: how strongly the border damages players past
+    /// the safe zone, and how far outside they are safe.
+    pub(super) fn level_world_border_damage(&self, level: LevelRef) -> Option<(f64, f64)> {
+        self.native_level_world(level)?;
+        Some((self.border.damage_per_block, self.border.safe_zone))
+    }
+    /// `getWarningBlocks` / `getWarningTime`: how near the border, in blocks, and how soon a
+    /// shrinking border reaches the player, in ticks, before their screen tints red.
+    pub(super) fn level_world_border_warning(&self, level: LevelRef) -> Option<(i32, i32)> {
+        self.native_level_world(level)?;
+        Some((self.border.warning_distance, self.border.warning_time))
+    }
     /// The world a handle names now, or None for a stale or foreign one.
     pub(super) fn native_level_world(&self, level: LevelRef) -> Option<&World> {
         self.native_level_world_result(level).ok()
@@ -2058,8 +2070,12 @@ mod tests {
             let stale_epoch = WorldEpoch::new(level.epoch().get() + 1);
             let stale = LevelRef::new(stale_epoch, level.dimension());
             assert_eq!(stale.world_border(game), None);
+            assert_eq!(stale.world_border_damage(game), None);
+            assert_eq!(stale.world_border_warning(game), None);
             let unopened = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
             assert_eq!(unopened.world_border(game), None);
+            assert_eq!(unopened.world_border_damage(game), None);
+            assert_eq!(unopened.world_border_warning(game), None);
             game.border.set_center([0.0, 0.0]);
             assert_eq!(level.world_border(game), Some([-20.0, -20.0, 20.0, 20.0]));
         });

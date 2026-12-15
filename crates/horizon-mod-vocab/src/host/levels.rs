@@ -211,6 +211,20 @@ pub trait LevelsBackend {
     /// across its dimensions. None for a stale handle or a closed level.
     #[access(WorldOnly)]
     fn level_world_border(&self, level: LevelRef) -> Option<[f64; 4]>;
+    /// Side: server.
+    /// `getDamagePerBlock` / `getSafeZone`: how strongly the border damages players past
+    /// the safe zone, and how far outside they are safe. Reads active and parked levels, loads
+    /// no chunks, and calls no mod predicates. None for a stale handle, unopened level, or
+    /// client. Returns `(per_block, safe_zone)`.
+    #[access(WorldOnly)]
+    fn level_world_border_damage(&self, level: LevelRef) -> Option<(f64, f64)>;
+    /// Side: server.
+    /// `getWarningBlocks` / `getWarningTime`: how near the border, in blocks, and how soon a
+    /// shrinking border reaches the player, in ticks, before their screen tints red. Reads
+    /// active and parked levels, loads no chunks, and calls no mod predicates. None for a
+    /// stale handle, unopened level, or client. Returns `(distance, ticks)`.
+    #[access(WorldOnly)]
+    fn level_world_border_warning(&self, level: LevelRef) -> Option<(i32, i32)>;
     /// Side: both.
     /// The name of a dimension's key.
     #[access(Metadata)]
