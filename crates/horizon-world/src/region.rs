@@ -755,16 +755,14 @@ impl RegionFile {
             return self.remove_unused_externals();
         }
         if self.sectors_written {
-            if writes {
-                if let Err(e) = self.file.sync_data() {
-                    // A retried sync could report written pages the kernel
-                    // dropped after this failure as on the disk, and the header
-                    // would then name sectors that are not there.
-                    if self.commit_unfinished.is_none() {
-                        self.discard_staged();
-                    }
-                    return Err(e);
+            if writes && let Err(e) = self.file.sync_data() {
+                // A retried sync could report written pages the kernel
+                // dropped after this failure as on the disk, and the header
+                // would then name sectors that are not there.
+                if self.commit_unfinished.is_none() {
+                    self.discard_staged();
                 }
+                return Err(e);
             }
             self.sectors_written = false;
         }
