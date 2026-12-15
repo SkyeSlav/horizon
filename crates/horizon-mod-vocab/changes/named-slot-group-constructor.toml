@@ -1,0 +1,6 @@
+ids = [
+  "handle:NamedSlotGroup::new",
+  "type:NamedSlotGroup",
+]
+why = "NamedSlotGroup::new constructor added for creating named slot groups from a name and optional slot set. The type NamedSlotGroup is now publicly exposed with its constructor for mod-defined slot groups."
+migrate = "Rebuild mods that construct NamedSlotGroup against this version; the constructor now takes the optional slot coverage."

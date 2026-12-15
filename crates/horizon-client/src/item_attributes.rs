@@ -82,7 +82,7 @@ fn entry(row: &ModifierRow) -> Option<ItemAttributeModifier> {
     // exactly so it survives the round-trip; equipment evaluators do not apply
     // named groups yet (they only match vanilla names), so this stores the
     // modifier rather than making it take effect.
-    NamedSlotGroup::new(row.slot.clone())
+    NamedSlotGroup::new(row.slot.clone(), None)
         .ok()
         .map(|group| ItemAttributeModifier::named(attribute, modifier, group))
 }
