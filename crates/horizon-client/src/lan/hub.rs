@@ -8352,7 +8352,11 @@ mod guest_lookup_and_sync_hidden_tests {
 
         let by_id = triples(hub.time_packet(&world, 1.0));
         assert_eq!(by_id[&0], (1000, 0.37, 1.0), "overworld clock");
-        assert_eq!(by_id[&1], (500, 0.61, 0.75), "end clock with fractional rate");
+        assert_eq!(
+            by_id[&1],
+            (500, 0.61, 0.75),
+            "end clock with fractional rate"
+        );
         assert_eq!(by_id[&2], (2400, 0.25, 1.25), "active level clock");
         assert_eq!(
             by_id[&3],
@@ -8362,11 +8366,19 @@ mod guest_lookup_and_sync_hidden_tests {
 
         // Per-player `time_override` still adjusts only the visible level clock.
         let relative = triples(hub.time_packet_for(&world, 1.0, Some((100, true))));
-        assert_eq!(relative[&2], (2500, 0.25, 1.25), "relative override on visible clock");
+        assert_eq!(
+            relative[&2],
+            (2500, 0.25, 1.25),
+            "relative override on visible clock"
+        );
         assert_eq!(relative[&3], (777, 0.53, 2.5), "custom clock untouched");
 
         let fixed = triples(hub.time_packet_for(&world, 1.0, Some((6000, false))));
-        assert_eq!(fixed[&2], (6000, 0.25, 0.0), "fixed override freezes visible clock");
+        assert_eq!(
+            fixed[&2],
+            (6000, 0.25, 0.0),
+            "fixed override freezes visible clock"
+        );
         assert_eq!(fixed[&1], (500, 0.61, 0.75), "end clock untouched");
         assert_eq!(fixed[&3], (777, 0.53, 2.5), "custom clock untouched");
     }
