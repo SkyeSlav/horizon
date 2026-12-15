@@ -74,6 +74,10 @@ pub(in crate::game) struct Resolved<T: ?Sized> {
 }
 
 impl<T: ?Sized> Resolved<T> {
+    pub(in crate::game) fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     pub(super) fn new(inner: Arc<T>) -> Self {
         Self {
             inner,

@@ -187,6 +187,10 @@ pub struct ItemRenderState {
     pub bob_offset: f32,
     /// Ticks until the item entity is discarded at age 6000, the partial tick included,
     /// clamped at 0. `None` when its age is -32768, the never despawns sentinel.
+    /// 
+    /// This is a client-side estimate derived from the item's tracked age since it first
+    /// appeared. It cannot reliably match the server's discard decision for items first
+    /// tracked after spawning, unless the server's lifetime information is available in code.
     pub despawn_in: Option<f32>,
 }
 

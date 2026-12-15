@@ -908,7 +908,7 @@ impl Game<'_> {
             }
         });
         let renderer = super::native_entity_renderers::item_renderer();
-        self.item_entity_geometry(camera, live, renderer.as_ref(), out);
+        self.item_entity_geometry(camera, live, out, renderer.as_ref());
     }
 
     pub(super) fn pickup_item_geometry(
@@ -931,7 +931,7 @@ impl Game<'_> {
             }),
             _ => None,
         });
-        self.item_entity_geometry(camera, taken, None, out);
+        self.item_entity_geometry(camera, taken, out, None);
     }
 
     fn item_entity_geometry<'a>(
@@ -987,10 +987,11 @@ impl Game<'_> {
                     continue;
                 }
             }
-            if entity && let Some(resolved) = renderer {
+            if entity && let Some(resolved) = renderer.filter(|r| !r.is_failed()) {
                 // The box decision, as a frame's route takes before its renderer: no model
                 // is resolved for an item a mod draws, so its bounds are the fallback
-                // envelope, and a hidden item asks no renderer.
+                // envelope, and a hidden item asks no renderer. A renderer already marked
+                // failed is excluded above, so its items take the vanilla path below.
                 let culling = self.entity_cull_decision(item, f64::from(partial));
                 if culling.hides_entity() {
                     continue;
