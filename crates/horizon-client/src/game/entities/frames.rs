@@ -729,7 +729,7 @@ impl Game<'_> {
     /// `ItemFrame.readAdditionalSaveData`: `setItem(stack, false)` on a fresh
     /// load. The caller already clamped the stack to one with
     /// `ItemFrame::set_item`, the old stack is empty so `removeFramedMap`
-    /// does nothing, and `false` skips the neighbour update — only the add
+    /// does nothing, and `false` skips the neighbour update -- only the add
     /// sound for a held item remains, after the clamp.
     pub(in crate::game) fn play_loaded_frame_add_item(&mut self, f: &ItemFrame) {
         if f.item.is_some() {
@@ -1015,6 +1015,7 @@ impl Game<'_> {
                         yaw: visual_rotation_y_degrees(f),
                         pitch,
                         living: None,
+                        item: None,
                         values: Default::default(),
                     }
                     .into();
