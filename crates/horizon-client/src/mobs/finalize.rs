@@ -659,7 +659,7 @@ pub fn equipment_modifiers(
             .iter()
             .filter(|row| {
                 let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
-                equip::group_matches(&row.slot, slot, named.as_ref().map(|g| g))
+                equip::group_matches(&row.slot, slot, named.as_ref())
             })
             .map(|row| {
                 (
@@ -677,7 +677,7 @@ pub fn equipment_modifiers(
             .into_iter()
             .filter(|row| {
                 let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
-                equip::group_matches(&row.slot, slot, named.as_ref().map(|g| g))
+                equip::group_matches(&row.slot, slot, named.as_ref())
             })
             .map(|row| {
                 (

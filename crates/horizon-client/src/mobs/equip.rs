@@ -261,9 +261,7 @@ pub(super) fn group_matches(
     } else {
         // Non-vanilla name: match based on named coverage.
         // coverage None means all slots; coverage Some(slots) means check containment.
-        named.map_or(false, |g| {
-            g.slots.as_ref().map_or(true, |s| s.contains(&slot))
-        })
+        named.is_some_and(|g| g.slots.as_ref().is_none_or(|s| s.contains(&slot)))
     }
 }
 
