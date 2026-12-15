@@ -89,6 +89,10 @@ fn a_dead_players_gated_packets_are_dropped_and_the_rest_run() {
 
     let runs = [
         S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+        S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+            slot: -1,
+            item: None,
+        }),
         S::SignUpdate(play::SignUpdate {
             pos: [0; 3],
             lines: ["a", "", "", ""].map(String::from),
@@ -109,9 +113,7 @@ fn a_dead_players_gated_packets_are_dropped_and_the_rest_run() {
             command: "spawn".into(),
         }),
         S::ContainerClose(play::ContainerClose { container: 0 }),
-        S::RenameItem(play::RenameItem {
-            name: "x".into(),
-        }),
+        S::RenameItem(play::RenameItem { name: "x".into() }),
     ];
     for packet in &runs {
         assert_eq!(
@@ -232,5 +234,35 @@ fn a_dead_guests_sign_slot_and_menu_click_follow_vanilla() {
             "the dead player dropped the held stack"
         );
         assert!(game.dropped.is_empty(), "a dead player dropped an item");
+    });
+}
+
+/// A dead creative player throwing a stack out of the creative screen
+/// (`SetCreativeModeSlot` with a slot below 0) drops it from the body, as
+/// vanilla does: `handleSetCreativeModeSlot` is not behind `hasClientLoaded`.
+#[test]
+#[ignore = "daily"]
+fn a_dead_creative_guest_throws_a_stack_out_of_the_creative_screen() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        crate::game::native_item_places::tests::open_to_lan(game);
+        let mut player = crate::game::native_item_places::tests::guest(1);
+        player.dead = true;
+        player.health = 0.0;
+        player.dimension = "minecraft:overworld".into();
+        player.game_mode = horizon_client::lan::guest::CREATIVE;
+        let item = {
+            let host = game.lan.as_mut().unwrap();
+            let item = host.hub.stack(&Some(ItemStack::new("minecraft:stone", 2)));
+            host.hub.guests.push(player);
+            host.play.entry(1).or_default();
+            item
+        };
+        game.lan_guest_packet(
+            1,
+            S::SetCreativeModeSlot(play::SetCreativeModeSlot { slot: -1, item }),
+        );
+        assert_eq!(game.dropped.len(), 1, "the thrown stack dropped");
+        assert_eq!(&*game.dropped[0].stack.item, "minecraft:stone");
+        assert_eq!(game.dropped[0].stack.count, 2);
     });
 }
