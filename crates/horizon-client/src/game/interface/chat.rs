@@ -3314,7 +3314,9 @@ mod tests {
 
 #[cfg(test)]
 mod enchantment_snapshot_tests {
+    use super::{OVERWORLD_CLOCK, WorldClock, collect_hub_clocks};
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use std::collections::BTreeMap;
 
     #[test]
     #[ignore = "daily"]
