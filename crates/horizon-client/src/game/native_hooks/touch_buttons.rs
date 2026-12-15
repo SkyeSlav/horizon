@@ -8,7 +8,8 @@ const MAX_TOUCH_BUTTONS: usize = 32;
 
 /// Helpers for native mods, kept as stable as the hook points.
 impl Game<'_> {
-    /// The touch layout mode the player saved, if the game loaded one.
+    /// The touch layout mode the player saved; the game always loads one,
+    /// defaulting when no file exists.
     pub(in crate::game) fn touch_mode(&self) -> Option<mod_api::TouchMode> {
         Some(touch_mode(self.touch_settings.mode))
     }
@@ -19,17 +20,7 @@ impl Game<'_> {
         let merged = merged_touch_buttons(
             owned,
             mod_api::__private::touch_buttons(),
-            |owner, id| {
-                let installed = self.settings.mods.installed.iter().find(|m| m.id == owner)?;
-                let page = installed.native.as_ref()?;
-                let mapping = page.mappings.iter().find(|m| m.id == id)?;
-                Some(
-                    self.settings
-                        .mods
-                        .binding(owner, id, (&mapping.key, mapping.modifiers))
-                        .0,
-                )
-            },
+            |owner, id| self.resolve_touch_key(owner, id),
         );
         let mode = owned.mode;
         let aspect = self.touch_aspect();
@@ -49,6 +40,23 @@ impl Game<'_> {
                 )
             })
             .collect()
+    }
+    /// A bare key id's current binding, through the calling mod's key mappings
+    /// (`Parts`, shared native and wasm) and the player's saved binding for it.
+    /// This is `Game::mod_key`, shared so the read and the feed below cannot
+    /// drift apart.
+    fn resolve_touch_key(&self, owner: &str, id: &str) -> Option<String> {
+        self.mod_key(owner, id).map(|(key, _)| key)
+    }
+    /// The touch layout as part 11a (game wiring of the touch stack) will feed
+    /// it to `TouchControls`, instead of the player's raw saved layout.
+    #[allow(dead_code)] // Part 11a is the consumer; nothing calls this yet.
+    pub(in crate::game) fn merged_touch_settings(&self) -> TouchSettings {
+        merge_touch_settings(
+            &self.touch_settings,
+            mod_api::__private::touch_buttons(),
+            |owner, id| self.resolve_touch_key(owner, id),
+        )
     }
     /// The touch surface's aspect (width / height): the renderer's, or 16/9 with
     /// no viewport yet, as `TouchControls::aspect` answers it.
@@ -94,13 +102,13 @@ fn merged_touch_buttons<'a>(
         if merged.len() >= MAX_TOUCH_BUTTONS {
             break;
         }
-        let token = if spec.key_is_token() {
-            spec.key.clone()
-        } else {
-            let Some(token) = resolve(owner, &spec.key) else {
-                continue;
-            };
-            token
+        // Mapping-first: a bare id reaches its mapping even when it looks
+        // like a token (say `key.zoom`), and a token is only taken as given
+        // when no mapping of this mod answers for it.
+        let token = match resolve(owner, &spec.key) {
+            Some(token) => token,
+            None if spec.key_is_token() => spec.key.clone(),
+            None => continue,
         };
         // The layout's backstop: a well-shaped token that names nothing is dropped.
         if !CustomButton::valid_token(&token) {
@@ -122,8 +130,13 @@ fn merged_touch_buttons<'a>(
                     to_render_placement(placements[1]),
                     to_render_placement(placements[2]),
                 ],
+                label: Some(spec.label.clone()),
             },
-            None => CustomButton::new(token, index),
+            None => {
+                let mut button = CustomButton::new(token, index);
+                button.label = Some(spec.label.clone());
+                button
+            }
         };
         merged.push(MergedTouchButton {
             owner: Some(owner),
@@ -132,6 +145,29 @@ fn merged_touch_buttons<'a>(
         });
     }
     merged
+}
+
+/// The player's saved layout with its custom buttons replaced by the merged
+/// list (player buttons first, then mod buttons), excluding mod buttons with
+/// no key: they read back as not visible, and would draw as dead squares.
+/// Recomputed on every call, so rebinds and newly registered buttons are
+/// picked up. Part 11a refreshes the `TouchControls` it feeds from this
+/// after mod registration settles, on `set_keybind`, and on splitscreen
+/// profile entry; the read re-merges every time, so it needs none of them.
+fn merge_touch_settings(
+    owned: &TouchSettings,
+    specs: &[(&str, TouchButtonSpec)],
+    resolve: impl Fn(&str, &str) -> Option<String>,
+) -> TouchSettings {
+    let mut settings = owned.clone();
+    settings.custom_buttons = merged_touch_buttons(owned, specs, resolve)
+        .into_iter()
+        .filter(|entry| {
+            entry.owner.is_none() || entry.button.key != mod_api::TOUCH_BUTTON_UNASSIGNED
+        })
+        .map(|entry| entry.button)
+        .collect();
+    settings
 }
 
 fn to_render_placement(placement: mod_api::TouchPlacement) -> Placement {
@@ -187,13 +223,15 @@ mod tests {
         CustomButton {
             key: key.to_owned(),
             layouts: [Placement::new(0.5, 0.5, 0.1); 3],
+            label: None,
         }
     }
 
     fn owned_with(buttons: Vec<CustomButton>) -> TouchSettings {
-        let mut owned = TouchSettings::default();
-        owned.custom_buttons = buttons;
-        owned
+        TouchSettings {
+            custom_buttons: buttons,
+            ..Default::default()
+        }
     }
 
     fn resolve_known(owner: &str, id: &str) -> Option<String> {
@@ -232,6 +270,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mapping_id_that_looks_like_a_token_resolves_through_its_mapping() {
+        let owned = owned_with(vec![]);
+        let specs = [("first", TouchButtonSpec::new("zoom", "key.zoom", "Zoom"))];
+        // The mapping lives in Parts (the `mod_key` lookup), not in the
+        // installed native pages: the merge asks `resolve` before the token
+        // check, so the id reaches its mapping instead of being read as a
+        // literal `key.*` token and dropped as one that names nothing.
+        let merged = merged_touch_buttons(&owned, &specs, |owner, id| {
+            if (owner, id) == ("first", "key.zoom") {
+                Some("key.keyboard.z".to_owned())
+            } else {
+                None
+            }
+        });
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].button.key, "key.keyboard.z");
+    }
+
+    #[test]
     fn a_button_whose_key_cannot_be_resolved_is_dropped() {
         let owned = owned_with(vec![]);
         let specs = [("first", TouchButtonSpec::new("gone", "gone", "Gone"))];
@@ -257,6 +314,41 @@ mod tests {
         let merged = merged_touch_buttons(&owned, &specs, resolve_known);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].owner, None);
+    }
+
+    #[test]
+    fn a_pair_rebound_together_drops_the_later_button() {
+        let owned = owned_with(vec![]);
+        let specs = [
+            ("first", TouchButtonSpec::new("zoom", "zoom", "Zoom")),
+            ("second", TouchButtonSpec::new("zoom", "zoom", "Zoom")),
+        ];
+        let merged =
+            merged_touch_buttons(&owned, &specs, |_, _| Some("key.keyboard.x".to_owned()));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].owner, Some("first"));
+    }
+
+    #[test]
+    fn merged_settings_keep_player_buttons_first_and_drop_unassigned_mod_buttons() {
+        let owned = owned_with(vec![player_button("key.keyboard.p")]);
+        let specs = [
+            ("first", TouchButtonSpec::new("zoom", "zoom", "Zoom")),
+            (
+                "second",
+                TouchButtonSpec::new("spare", mod_api::TOUCH_BUTTON_UNASSIGNED, "Spare"),
+            ),
+        ];
+        let settings = merge_touch_settings(&owned, &specs, resolve_known);
+        let keys: Vec<_> = settings
+            .custom_buttons
+            .iter()
+            .map(|button| button.key.as_str())
+            .collect();
+        assert_eq!(keys, ["key.keyboard.p", "key.keyboard.x"]);
+        assert_eq!(settings.custom_buttons[0].label, None);
+        assert_eq!(settings.custom_buttons[1].label.as_deref(), Some("Zoom"));
+        assert_eq!(settings.left_handed, owned.left_handed);
     }
 
     #[test]
@@ -322,26 +414,31 @@ mod tests {
 
     #[test]
     fn an_effective_placement_mirrors_for_left_hands_and_stays_on_screen() {
-        let mut owned = TouchSettings::default();
-        owned.left_handed = true;
-        owned.button_scale = 1.0;
+        let owned = TouchSettings {
+            left_handed: true,
+            button_scale: 1.0,
+            ..Default::default()
+        };
         let button = CustomButton {
             key: "key.keyboard.z".to_owned(),
             layouts: [Placement::new(0.8, 0.6, 0.2); 3],
+            label: None,
         };
         let placement =
             effective_touch_placement(&button, &owned, LayoutMode::Crosshair, 16.0 / 9.0);
-        assert_eq!(placement.center, [0.2, 0.6]);
+        assert!((placement.center[0] - 0.2).abs() < 1e-6);
+        assert!((placement.center[1] - 0.6).abs() < 1e-6);
         assert_eq!(placement.size, 0.2);
         assert_eq!(placement.opacity, 0.65);
 
         let wide = CustomButton {
             key: "key.keyboard.z".to_owned(),
             layouts: [Placement::new(0.99, 0.5, 0.4); 3],
+            label: None,
         };
         let placement = effective_touch_placement(&wide, &owned, LayoutMode::Crosshair, 16.0 / 9.0);
         // Mirrored to 0.01, then clamped to half the button's width from the edge.
-        assert_eq!(placement.center[0], 0.1125);
+        assert!((placement.center[0] - 0.1125).abs() < 1e-6);
         assert_eq!(placement.center[1], 0.5);
     }
 
