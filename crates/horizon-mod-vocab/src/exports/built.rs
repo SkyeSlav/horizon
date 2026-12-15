@@ -6,7 +6,7 @@ mod __private {
             PlayerAbilities, PlayerExperience, PlayerFood, PortalShape, ScreenView, ServerPlayer,
             SoundPlay, ToolUse,
         };
+        pub use crate::built::ItemRenderState;
+        pub use crate::built::LivingRenderState;
     }
-    pub use crate::built::ItemRenderState;
-    pub use crate::built::LivingRenderState;
 }
