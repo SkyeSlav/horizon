@@ -13,9 +13,11 @@ pub trait TouchButtonsRegistrar {
     /// error. A bare `key` must name a key mapping this mod registered, so the
     /// button fires the player's current binding for it; a `key.keyboard.*` or
     /// `action:*` token is taken as given, and the layout's sanitize is the
-    /// backstop for a token that names nothing. A button whose key token
-    /// another installed mod's button already fires refuses startup, as a
-    /// conflicting key mapping does.
+    /// backstop for a token that names nothing. Two buttons firing the same
+    /// mapping, or the same literal token, refuse startup: the later one is
+    /// not installed. A collision that only appears once buttons resolve to
+    /// the player's current bindings does not refuse startup; the merge keeps
+    /// the first button and drops the later one.
     fn register_touch_button(
         &mut self,
         button: crate::TouchButtonSpec,
