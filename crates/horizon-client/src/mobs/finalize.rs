@@ -26,6 +26,7 @@ use super::{
 use crate::{enchant::Enchantments, items::Items};
 use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_core::{geometry::Aabb, random::RandomSource};
+use mod_api::NamedSlotGroup;
 use serde_json::Value;
 use std::{fs, path::Path, sync::Arc};
 
@@ -656,7 +657,10 @@ pub fn equipment_modifiers(
         }
         let own = crate::item_attributes::attribute_modifiers(&stack, items)
             .iter()
-            .filter(|row| equip::group_matches(&row.slot, slot))
+            .filter(|row| {
+                let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
+                equip::group_matches(&row.slot, slot, named.as_ref().map(|g| g))
+            })
             .map(|row| {
                 (
                     row.attribute.clone(),
@@ -671,7 +675,10 @@ pub fn equipment_modifiers(
         let enchanted = enchantments
             .modifier_rows(&stack)
             .into_iter()
-            .filter(|row| equip::group_matches(&row.slot, slot))
+            .filter(|row| {
+                let named = NamedSlotGroup::new(row.slot.clone(), None).ok();
+                equip::group_matches(&row.slot, slot, named.as_ref().map(|g| g))
+            })
             .map(|row| {
                 (
                     row.attribute,

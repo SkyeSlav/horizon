@@ -15,6 +15,7 @@ use horizon_client::{
     stations::StationData,
 };
 use horizon_core::{geometry::Vec3, random::RandomSource};
+use mod_api::NamedSlotGroup;
 
 /// What the looting code calls on its level beyond [`MobLevel`]: the game's own
 /// methods for the replace check and the attribute numbers, which mods target. Each runs
@@ -217,19 +218,28 @@ pub fn stack_facts<L: LootingLevel + ?Sized>(
 pub fn attributes(items: &Items, m: &Mob, stack: &ItemStack, slot: Slot) -> (f64, f64, f64) {
     let modifiers = horizon_client::item_attributes::attribute_modifiers(stack, items);
     let modifiers = &*modifiers;
+    let named = NamedSlotGroup::new("modifiers".to_string(), None).ok();
     (
-        equip::attribute_with(modifiers, "minecraft:armor", f64::from(m.kind.armor), slot),
+        equip::attribute_with(
+            modifiers,
+            "minecraft:armor",
+            f64::from(m.kind.armor),
+            slot,
+            named.as_ref().map(|g| g),
+        ),
         equip::attribute_with(
             modifiers,
             "minecraft:armor_toughness",
             f64::from(m.kind.armor_toughness),
             slot,
+            named.as_ref().map(|g| g),
         ),
         equip::attribute_with(
             modifiers,
             "minecraft:attack_damage",
             f64::from(m.attrs.attack_damage),
             slot,
+            named.as_ref().map(|g| g),
         ),
     )
 }
