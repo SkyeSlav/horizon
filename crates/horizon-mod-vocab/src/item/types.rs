@@ -399,7 +399,7 @@ pub enum EquipmentSlotGroup {
 /// [`ItemAttributeModifiers::add_named`/`replace_named`] methods which
 /// accept a `NamedSlotGroup` with the desired coverage.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
-#[wire(internal_field_layouts)]
+#[wire(via = String)]
 #[non_exhaustive]
 pub struct NamedSlotGroup {
     /// The group's name, exactly as it was given (for example `curios:ring`).
@@ -407,7 +407,6 @@ pub struct NamedSlotGroup {
     /// Which equipment slots are covered by this named group.
     /// When `None`, the named group covers all slots (backward compatible).
     /// When `Some`, only the listed slots are covered.
-    #[wire(skip)]
     pub slots: Option<BTreeSet<EquipmentSlot>>,
 }
 
@@ -445,6 +444,7 @@ impl NamedSlotGroup {
     pub fn as_str(&self) -> &str {
         &self.name
     }
+}
 
 impl std::fmt::Display for NamedSlotGroup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

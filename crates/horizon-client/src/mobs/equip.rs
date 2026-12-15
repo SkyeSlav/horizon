@@ -286,7 +286,18 @@ pub fn attribute_with(
         ..
     } in modifiers
     {
-        if kind != attribute || !group_matches(group, slot.equipment(), named) {
+        // Rows store only the group name, so a named row without explicit
+        // coverage counts in every slot, as in finalize; an explicit
+        // coverage for the same name narrows it.
+        let row_named;
+        let effective = match named {
+            Some(g) if g.as_str() == group => Some(g),
+            _ => {
+                row_named = NamedSlotGroup::new(group.clone(), None).ok();
+                row_named.as_ref()
+            }
+        };
+        if kind != attribute || !group_matches(group, slot.equipment(), effective) {
             continue;
         }
         value += match operation.as_str() {
@@ -647,9 +658,11 @@ mod tests {
             ),
             0.0
         );
+        // Without explicit coverage a named row counts in every slot, the
+        // same applicability ranking and melee damage read.
         assert_eq!(
             attribute_with(&named_mods, "minecraft:armor", 0.0, Slot::OffHand, None),
-            0.0
+            5.0
         );
     }
 
