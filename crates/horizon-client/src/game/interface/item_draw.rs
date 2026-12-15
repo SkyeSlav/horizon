@@ -990,12 +990,15 @@ impl Game<'_> {
             if entity && let Some(resolved) = renderer.filter(|r| !r.is_failed()) {
                 // The box decision, as a frame's route takes before its renderer: no model
                 // is resolved for an item a mod draws, so its bounds are the fallback
-                // envelope, and a hidden item asks no renderer. A renderer already marked
-                // failed is excluded above, so its items take the vanilla path below.
-                let culling = self.entity_cull_decision(item, f64::from(partial));
-                if culling.hides_entity() {
-                    continue;
-                }
+                // envelope. That envelope must not pre-cull replacement geometry, which
+                // can extend past the vanilla item bounds: a hidden verdict only asks
+                // for the submitted vertices to be occlusion-checked instead
+                // (`finish_entity_occlusion` below). A renderer already marked failed is
+                // excluded above, so its items take the vanilla path below.
+                let culling = match self.entity_cull_decision(item, f64::from(partial)) {
+                    EntityCullDecision::Hidden => EntityCullDecision::CheckVertices,
+                    decision => decision,
+                };
                 let age = item.age as f32 + partial;
                 // `EntityRenderer.getPackedLightCoords`, as the vanilla path below packs it:
                 // lit from the block its eye probe is in, at 15 block light while it burns.

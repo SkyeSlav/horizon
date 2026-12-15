@@ -11,8 +11,7 @@
 //! (`minecraft:item_frame` and `minecraft:glow_item_frame`), whose renderer draws in place of the
 //! built-in model and layers, primed TNT (`minecraft:tnt`), experience orbs
 //! (`minecraft:experience_orb`), declared general entity types (`GeneralRow`, by
-//! [`GeneralTypeCatalog::slot`]),
-//! (`minecraft:experience_orb`), and dropped items (`minecraft:item`), whose renderer draws in
+//! [`GeneralTypeCatalog::slot`]), and dropped items (`minecraft:item`), whose renderer draws in
 //! place of the vanilla item. Each other entity family becomes a route of its own; until then a
 //! registration for one of its types is kept and the type keeps its drawing.
 //! Each load also asks for the layers of the living renderers (`native_entity_layers`), which draw
