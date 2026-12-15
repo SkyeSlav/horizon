@@ -78,7 +78,7 @@ impl Remote {
                 let show_hat = self
                     .tab_players
                     .get(uuid)
-                    .map_or(true, |player| player.show_hat);
+                    .is_none_or(|player| player.show_hat);
                 (*uuid, skin, slim, show_hat)
             })
             .collect()

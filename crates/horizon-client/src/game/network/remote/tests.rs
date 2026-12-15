@@ -6770,6 +6770,8 @@ fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
         game.tick_remote_objects(|_, at| at, |_, yaw| yaw, |_| false);
         let b = &game.boats[0];
         assert_eq!((b.hurt_time, b.damage), (9, 219.0));
+    });
+}
 /// The listed players' skins at the Remote level: a resolved skin reads the model
 /// `update_remote_skins` kept (`skin_slim`), the launcher's offline skin included,
 /// a skin still downloading reads the profile's default with the model the
