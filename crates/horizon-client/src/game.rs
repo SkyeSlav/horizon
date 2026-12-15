@@ -134,7 +134,7 @@ use horizon_client::{
     furnace::FurnaceCooking,
     gfx::{Frame, Renderer},
     graphics::EntityCullingMode,
-    hud::{HudBatch, HudGlyphScratch, rgba},
+    hud::{HudAtlas, HudBatch, HudGlyphScratch, rgba},
     hud_layout, hud_overlays,
     items::{ItemStack, Items},
     keymapping::{KeyAction, SNEAK, SPRINT},
@@ -12386,7 +12386,6 @@ fn reset_world_progress(adv: &mut advancements::AdvState, stats: &mut stats::Sta
 pub(crate) use closest_space::closest_space_nudge;
 #[cfg(test)]
 use inventory_input::drop_whole_stack;
-use subtitles::{Subtitles, in_game_ui, subtitles};
 
 use hud_render::{block_outline_drawn, debug_crosshair_drawn, is_game_master_block};
 #[cfg(test)]

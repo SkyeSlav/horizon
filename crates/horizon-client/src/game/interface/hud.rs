@@ -1,5 +1,6 @@
 //! The HUD pass: `hud_into` over every screen, and `hud_layers_into`, the
 //! world's HUD and the screen over it, laid out into one `HudBatch`.
+use super::subtitles::{Subtitles, in_game_ui, subtitles};
 use super::{Game, GuiMetrics, Screen};
 use horizon_client::{
     hud::{HudAtlas, HudBatch},
@@ -7,7 +8,7 @@ use horizon_client::{
 };
 use std::time::Duration;
 
-impl Game<_> {
+impl Game<'_> {
     pub(super) fn gui_metrics(
         size: [u32; 2],
         inputs: horizon_client_render::hud::GuiScale,
