@@ -2312,7 +2312,7 @@ impl Game<'_> {
     fn pad_osk_output(&mut self, out: osk::Output) {
         use osk::Output;
         let is_enter = matches!(out, Output::Enter | Output::Done);
-        let dispatched = match out {
+        let check_keyboard_close = match out {
             Output::Close => {
                 self.pad.menu.osk = None;
                 self.pad.menu.osk_dismissed = true;
@@ -2331,7 +2331,7 @@ impl Game<'_> {
         };
         // Enter ends the typing, but for a new line; a field that closed with it closes the
         // keyboard.
-        if dispatched
+        if check_keyboard_close
             && ((is_enter && !self.pad_enter_keeps_typing()) || !self.pad_has_typing_screen())
         {
             self.pad.menu.osk = None;
