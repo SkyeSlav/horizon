@@ -50,6 +50,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::identifier::Identifier;
     use horizon_protocol::packets::play::{
         TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
     };
@@ -79,7 +80,7 @@ mod tests {
                 waypoint_operation::UNTRACK
             },
             id: WaypointId::Uuid(0x8315),
-            style: "minecraft:default".into(),
+            style: Identifier::parse("minecraft:default").unwrap(),
             color: None,
             target: WaypointTarget::Block([40, 64, 40]),
         });
