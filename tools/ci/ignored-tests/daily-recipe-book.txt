@@ -1,0 +1,1 @@
+horizon-client game::recipe_book::tests::remote_recipe_book_add_remove_fires_once_per_packet lib daily resources

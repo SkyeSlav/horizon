@@ -50,6 +50,9 @@ pub(super) struct RecipeTables {
     /// The types that came before the player did: the mods hear of them
     /// once the helpers can answer (`recipes_received_now`).
     received: Option<Vec<String>>,
+    /// A recipe book change that was requested while the player was absent;
+    /// fire once player exists on retry.
+    changed_pending: bool,
 }
 
 #[cfg(test)]
@@ -584,6 +587,19 @@ impl Game<'_> {
         self.recipe_tables.received = None;
         self.recipe_tables.tables = None;
         self.forget_book();
+        self.recipe_book_changed_now();
+    }
+    /// The client's recipe book entries have changed (added, replaced, removed, or renumbered),
+    /// including on join, on recipe reload, and when recipes arrive from the server.
+    /// Fires once per applied book update. Client-side.
+    pub(super) fn recipe_book_changed_now(&mut self) {
+        if self.player.is_some() {
+            self.recipe_tables.changed_pending = false;
+            self.native_recipe_book_changed();
+            self.build_screen();
+        } else {
+            self.recipe_tables.changed_pending = true;
+        }
     }
     /// `native_recipes_received` for the types that came, once the window
     /// has its player: the recipes of a join come before it, and the helpers
@@ -594,6 +610,10 @@ impl Game<'_> {
         {
             self.native_recipes_received(&types);
             self.build_screen();
+        }
+        if self.player.is_some() && self.recipe_tables.changed_pending {
+            self.recipe_tables.changed_pending = false;
+            self.recipe_book_changed_now();
         }
     }
     /// A `horizon:recipe_content` part the server sent the window. On the
@@ -627,6 +647,7 @@ impl Game<'_> {
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
                 self.recipes_received_now();
+                self.recipe_book_changed_now();
             }
             return;
         }
@@ -670,6 +691,7 @@ impl Game<'_> {
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
                 self.recipes_received_now();
+                self.recipe_book_changed_now();
             }
             Err(e) => log::warn!("Horizon: the server's recipes were not taken: {e}"),
         }
