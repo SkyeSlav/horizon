@@ -600,9 +600,15 @@ mod tests {
             ..CTX
         };
         // Tab forward from no focus lands on first target
-        assert_eq!(act(Nav::Tab { forward: true }, None, &targets, ctx), Act::Focus(0));
+        assert_eq!(
+            act(Nav::Tab { forward: true }, None, &targets, ctx),
+            Act::Focus(0)
+        );
         // Tab backward from first goes to last (wraps)
-        assert_eq!(act(Nav::Tab { forward: false }, None, &targets, ctx), Act::Focus(0));
+        assert_eq!(
+            act(Nav::Tab { forward: false }, None, &targets, ctx),
+            Act::Focus(0)
+        );
     }
 
     #[test]
@@ -615,11 +621,20 @@ mod tests {
             ..CTX
         };
         // Arrow with Field focus passes
-        assert_eq!(act(Nav::Arrow(Button::DPadRight), Some(f), &targets, ctx), Act::Pass);
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadRight), Some(f), &targets, ctx),
+            Act::Pass
+        );
         // Arrow with None focus passes (editor owns arrows)
-        assert_eq!(act(Nav::Arrow(Button::DPadRight), None, &targets, ctx), Act::Pass);
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadRight), None, &targets, ctx),
+            Act::Pass
+        );
         // Arrow with Button focus steps
-        assert_eq!(act(Nav::Arrow(Button::DPadRight), Some(b), &targets, ctx), Act::Step(Button::DPadRight));
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadRight), Some(b), &targets, ctx),
+            Act::Step(Button::DPadRight)
+        );
     }
 
     #[test]
@@ -710,11 +725,11 @@ mod book_target_tests {
     #[test]
     fn edit_screen_tab_order() {
         let targets = [
-            field_target(),          // page edit field (y=0)
-            page_back(),             // back: only when page > 0 (y=157)
-            page_forward(),          // forward: always (y=157)
-            signing_back(),          // Sign button (y=196)
-            done_target(),           // Done button (y=196)
+            field_target(), // page edit field (y=0)
+            page_back(),    // back: only when page > 0 (y=157)
+            page_forward(), // forward: always (y=157)
+            signing_back(), // Sign button (y=196)
+            done_target(),  // Done button (y=196)
         ];
         assert_eq!(tab_order(&targets), [0, 1, 2, 3, 4]);
         // Tab forward from field goes to first button
@@ -728,9 +743,9 @@ mod book_target_tests {
     #[test]
     fn view_screen_tab_order() {
         let targets = [
-            page_back(),             // back: only when page > 0 (y=157)
-            page_forward(),          // forward: only when not last (y=157)
-            wide_done_target(),      // wide Done (y=196)
+            page_back(),        // back: only when page > 0 (y=157)
+            page_forward(),     // forward: only when not last (y=157)
+            wide_done_target(), // wide Done (y=196)
         ];
         assert_eq!(tab_order(&targets), [0, 1, 2]);
     }
@@ -738,10 +753,25 @@ mod book_target_tests {
     #[test]
     fn editor_tab_past_only_target_clears_focus() {
         let done = done_target();
-        let ctx = Context { editor: true, ..CTX };
-        assert_eq!(act(Nav::Tab { forward: true }, Some(done), &[done], ctx), Act::ClearFocus);
-        assert_eq!(act(Nav::Tab { forward: false }, Some(done), &[done], ctx), Act::ClearFocus);
-        assert_eq!(act(Nav::Tab { forward: true }, None, &[done], ctx), Act::Focus(0));
+        let ctx = Context {
+            slider_edit: false,
+            typing: false,
+            rows_take_enter: false,
+            gui: (427.0, 240.0),
+            editor: true,
+        };
+        assert_eq!(
+            act(Nav::Tab { forward: true }, Some(done), &[done], ctx),
+            Act::ClearFocus
+        );
+        assert_eq!(
+            act(Nav::Tab { forward: false }, Some(done), &[done], ctx),
+            Act::ClearFocus
+        );
+        assert_eq!(
+            act(Nav::Tab { forward: true }, None, &[done], ctx),
+            Act::Focus(0)
+        );
     }
 
     #[test]
