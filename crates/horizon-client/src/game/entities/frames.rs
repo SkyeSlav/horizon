@@ -1021,6 +1021,7 @@ impl Game<'_> {
                         yaw: visual_rotation_y_degrees(f),
                         pitch,
                         living: None,
+                        item: None,
                         values: Default::default(),
                     }
                     .into();

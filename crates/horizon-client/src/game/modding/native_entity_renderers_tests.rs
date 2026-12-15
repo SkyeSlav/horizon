@@ -260,6 +260,22 @@ fn tnt_and_experience_orb_resolve_to_their_own_slots() {
     ));
 }
 
+#[test]
+fn minecraft_item_resolves_to_its_own_slot() {
+    let (empty, unknown) = resolve(&[]);
+    assert!(unknown.is_empty());
+    assert!(empty.item().is_none());
+
+    // The known list in `resolve` does not name `minecraft:item`, so an empty unknown list
+    // also proves the item arm runs before the known type check.
+    let (table, unknown) = resolve(&["minecraft:item"]);
+    assert!(unknown.is_empty());
+    assert!(table.item().is_some());
+    assert!(table.thrown(&TYPES[0]).is_none());
+    assert!(table.item_frame(false).is_none());
+    assert!(table.item_frame(true).is_none());
+}
+
 /// The renderers the scene's mod registers: `ruby:bolt` twice (`first` 100 blocks up, then
 /// `second` 200 up), `minecraft:oak_boat` (`boat`, 300 up), `ruby:spike` (`spike`, failing its
 /// first call), `minecraft:tnt` (`tnt`, 500 up) and `minecraft:experience_orb` (`experience_orb`,
