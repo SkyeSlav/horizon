@@ -107,6 +107,18 @@ mod tests {
             crate::game::native_entity_refs::tests::with_game(|game| {
                 game.options.execution_role = ExecutionRole::Client;
                 game.creative = false;
+                assert_eq!(
+                    game.current_contextual_bar(),
+                    Bar::Empty,
+                    "outside a client world the read is Empty"
+                );
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+                    )
+                    .unwrap(),
+                );
                 assert_eq!(game.current_contextual_bar(), Bar::Experience);
                 track_waypoint(game, true);
                 assert_eq!(game.current_contextual_bar(), Bar::Locator);
