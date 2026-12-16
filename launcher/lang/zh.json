@@ -1995,5 +1995,13 @@
   "Join Official Horizon SMP ({count} online)": "加入官方 Horizon SMP（{count} 人在线）",
   "Join Official Horizon SMP ({address})": "加入官方 Horizon SMP（{address}）",
   "Wait for the game to finish starting or installing": "请等待游戏启动或安装完成",
-  "Multiplayer is disabled in offline developer sessions.": "离线开发者会话中已禁用多人游戏。"
+  "Multiplayer is disabled in offline developer sessions.": "离线开发者会话中已禁用多人游戏。",
+  "Remove selected ({count})": "移除所选（{count}）",
+  "Remove {count} for good": "永久移除 {count} 个",
+  "Removed {count} mods.": "已移除 {count} 个模组。",
+  "Removed {removed} mods; {failed} could not be removed: {error}": "已移除 {removed} 个模组；{failed} 个无法移除：{error}",
+  "Select all": "全选",
+  "Select for removal": "选择以移除",
+  "Select none": "取消全选",
+  "Selected for removal": "已选择移除"
 }
