@@ -405,7 +405,7 @@ impl Goal for SitWhenOrdered {
         JUMP | MOVE
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !m.extra.sitting && !m.extra.tame {
+        if !m.extra.tame {
             return false;
         }
         if m.fluids.in_water || !m.on_ground {
@@ -1394,10 +1394,11 @@ impl Goal for OcelotAvoid {
         self.0.tick(m, cx)
     }
 }
-/// `TamableAnimal.readAdditionalSaveData`: the saved order sets the pose too.
+/// `TamableAnimal.readAdditionalSaveData`: the saved order alone; the pose is
+/// `SitWhenOrderedToGoal`'s to set on start.
 pub fn restore_sitting(m: &mut Mob, ordered: bool) {
     m.extra.sitting = ordered;
-    m.extra.sitting_pose = ordered;
+    m.extra.sitting_pose = false;
 }
 /// `Cat.isInSittingPose`: `SitWhenOrderedToGoal` or a chest/bed goal.
 pub fn cat_sitting(m: &Mob) -> bool {

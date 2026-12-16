@@ -59,6 +59,14 @@ fn ordering_a_pet_to_sit_in_water_leaves_the_pose_alone() {
             goal.stop(&mut m, &mut cx);
             assert!(!m.extra.sitting_pose, "{id}: stood up but still posed");
             assert!(m.extra.sitting, "{id}: standing up dropped the order");
+            // A loaded order restores the flag only; the goal sets the pose
+            // on start once it can run.
+            restore_sitting(&mut m, true);
+            assert!(m.extra.sitting, "{id}: restore dropped the order");
+            assert!(
+                !m.extra.sitting_pose,
+                "{id}: restore set the pose without starting the goal"
+            );
         }
     });
     if !ran {
