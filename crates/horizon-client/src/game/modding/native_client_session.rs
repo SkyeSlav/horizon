@@ -86,6 +86,62 @@ impl Game<'_> {
         ))
     }
 
+    /// The server dialog open now, read-only. No session gate: dialogs open
+    /// during configuration, before a logged-in world exists.
+    pub(super) fn native_client_dialog_view(&self) -> Option<mod_api::ClientDialogView> {
+        use super::api_values::TryIntoApi;
+        use horizon_client::dialog::{Body, Control, Kind};
+        let dialog = self.dialogs.open_dialog()?;
+        let text = |text: &horizon_client::text::Text| {
+            text.try_into_api()
+                .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
+        };
+        let body = dialog
+            .body
+            .iter()
+            .filter_map(|body| match body {
+                Body::Message { contents, .. } => Some(text(contents)),
+                Body::Item { description, .. } => description.as_ref().map(|(d, _)| text(d)),
+            })
+            .collect();
+        let inputs = dialog
+            .inputs
+            .iter()
+            .map(|input| {
+                let (label, kind) = match &input.control {
+                    Control::Text { label, .. } => (label, "text"),
+                    Control::Boolean { label, .. } => (label, "boolean"),
+                    Control::SingleOption { label, .. } => (label, "single_option"),
+                    Control::NumberRange { label, .. } => (label, "number_range"),
+                };
+                mod_api::ClientDialogInput::new(input.key.clone(), text(label), kind.to_string())
+            })
+            .collect();
+        let buttons = match &dialog.kind {
+            Kind::Notice(button) => vec![text(&button.label)],
+            Kind::Confirmation { yes, no } => vec![text(&yes.label), text(&no.label)],
+            Kind::MultiAction { actions, exit, .. } => actions
+                .iter()
+                .chain(exit.iter())
+                .map(|button| text(&button.label))
+                .collect(),
+            Kind::ServerLinks { exit, .. } => {
+                exit.iter().map(|button| text(&button.label)).collect()
+            }
+            Kind::DialogList { entries, exit, .. } => entries
+                .iter()
+                .chain(exit.iter())
+                .map(|button| text(&button.label))
+                .collect(),
+        };
+        Some(mod_api::ClientDialogView::new(
+            text(&dialog.title),
+            body,
+            inputs,
+            buttons,
+        ))
+    }
+
     /// The title, subtitle and action bar on screen now: a title or action bar whose time has
     /// run out reads as None, and a subtitle shows only with its title. None outside a
     /// logged-in client world.
