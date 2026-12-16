@@ -1133,8 +1133,42 @@ impl Game<'_> {
         if canceled {
             ScreenMousePre::Canceled
         } else {
+            self.native_screen_pointer_motion(
+                &screen,
+                delta,
+                super::glfw_modifiers(self.modifiers),
+            );
             ScreenMousePre::Passed(ScreenMousePost::Drag { button, delta })
         }
+    }
+    /// Hover motion's Pre: no button held, same gates as the drag Pre.
+    /// Cancel skips screen motion handlers; the cursor keeps its new
+    /// position either way. Motion that passes also reaches the
+    /// `screen_pointer_motion` listeners.
+    pub(super) fn screen_mouse_moved_canceled(&self, previous: (f32, f32)) -> bool {
+        if !self.screen_mouse_hooks_input() || self.cursor == previous {
+            return false;
+        }
+        let held = if self.pad_synthetic_input() {
+            self.pad.menu.held[0] || self.pad.menu.held[1]
+        } else {
+            self.drag_button
+                .is_some_and(|b| self.physical_buttons.contains(&b))
+        };
+        if held {
+            return false;
+        }
+        let Some(screen) = self.screen_view_now() else {
+            return false;
+        };
+        let delta = [self.cursor.0 - previous.0, self.cursor.1 - previous.1];
+        let modifiers = super::glfw_modifiers(self.modifiers);
+        let mut canceled = false;
+        self.native_screen_mouse_moved_pre(&screen, delta, modifiers, &mut canceled);
+        if !canceled {
+            self.native_screen_pointer_motion(&screen, delta, modifiers);
+        }
+        canceled
     }
     /// The Post of a mouse input whose Pre let it through, once the screen's
     /// own handling has run. The screen is the one open then (none, and no

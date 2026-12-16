@@ -10210,7 +10210,11 @@ impl Game<'_> {
                                 }
                                 mouse_post = Some(post);
                             }
-                            native_hooks::ScreenMousePre::NotFired => {}
+                            native_hooks::ScreenMousePre::NotFired => {
+                                if self.screen_mouse_moved_canceled(previous) {
+                                    return Ok(());
+                                }
+                            }
                         }
                         if editor_active {
                             return Ok(());
