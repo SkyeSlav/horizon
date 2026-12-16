@@ -319,8 +319,22 @@ impl ClientDialogView {
         }
     }
 }
-/// One dialog input as read: its key, label and control kind
-/// (`text`, `boolean`, `single_option` or `number_range`).
+/// The control kind of a dialog input, as the server sent it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum ClientDialogInputKind {
+    /// A text field.
+    Text,
+    /// A boolean toggle.
+    Boolean,
+    /// A single-choice option list.
+    SingleOption,
+    /// A number range slider.
+    NumberRange,
+}
+
+/// One dialog input as read: its key, label and control kind.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -330,11 +344,11 @@ pub struct ClientDialogInput {
     /// The input label.
     pub label: Text,
     /// The control kind.
-    pub kind: String,
+    pub kind: ClientDialogInputKind,
 }
 impl ClientDialogInput {
     /// An input from its parts.
-    pub fn new(key: String, label: Text, kind: String) -> Self {
+    pub fn new(key: String, label: Text, kind: ClientDialogInputKind) -> Self {
         Self { key, label, kind }
     }
 }
