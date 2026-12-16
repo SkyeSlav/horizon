@@ -3,7 +3,7 @@
 use super::{ItemStack, shield};
 
 /// Keep a tracked stack's identity by placing all of it in one empty slot.
-pub(super) fn place_whole_in_empty(
+pub(crate) fn place_whole_in_empty(
     inventory: &mut [Option<ItemStack>],
     max: u32,
     stack: &ItemStack,
@@ -28,7 +28,7 @@ pub(super) fn place_whole_in_empty(
 /// goes into the first free slot at pop time 5, as the menu path; with no
 /// free slot a player with infinite materials (`instabuild`:
 /// `hasInfiniteMaterials`) loses it, anyone else keeps it all.
-pub(super) fn inventory_add(
+pub(crate) fn inventory_add(
     inventory: &mut [Option<ItemStack>],
     offhand: &mut Option<ItemStack>,
     selected: usize,
