@@ -300,5 +300,27 @@ mod tests {
             assert!(!game.sculk.tracker_loaded);
             assert_eq!(game.sculk.tracker, WardenSpawnTracker::default());
         });
+        // An acting player whose tracker has not loaded yet reads from saved
+        // player data without loading it, and matches once loaded.
+        with_game(|game| {
+            crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            let player = game.player(123).unwrap();
+            game.level.player_extra = Some(Tag::compound([(
+                "warden_spawn_tracker",
+                Tag::compound([
+                    ("ticks_since_last_warning", Tag::Int(0)),
+                    ("warning_level", Tag::Int(3)),
+                    ("cooldown_ticks", Tag::Int(37)),
+                ]),
+            )]));
+            assert!(!game.sculk.tracker_loaded);
+            assert_eq!(game.player_warden_warning_cooldown(player), Some(37));
+            assert_eq!(game.player_warden_warning_level(player), Some(3));
+            assert!(!game.sculk.tracker_loaded);
+            game.load_warden_tracker();
+            assert!(game.sculk.tracker_loaded);
+            assert_eq!(game.player_warden_warning_cooldown(player), Some(37));
+            assert_eq!(game.player_warden_warning_level(player), Some(3));
+        });
     }
 }

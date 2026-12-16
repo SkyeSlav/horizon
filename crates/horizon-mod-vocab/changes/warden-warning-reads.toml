@@ -1,6 +1,4 @@
 ids = [
-    "method:prelude::PlayersBackend::player_warden_warning_cooldown",
-    "method:prelude::PlayersBackend::player_warden_warning_level",
     "handle:PlayerRef::warden_warning_cooldown",
     "handle:PlayerRef::warden_warning_level",
 ]
