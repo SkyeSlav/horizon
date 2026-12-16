@@ -103,7 +103,7 @@ pub(crate) fn inventory_add(
 #[cfg(test)]
 mod inventory_add_tests {
     use super::super::*;
-    use super::{inventory_add, place_whole_in_empty};
+    use super::inventory_add;
 
     #[test]
     fn provenance_native_give_never_splits_or_merges_a_tracked_stack() {
