@@ -10,6 +10,41 @@ impl Game<'_> {
     ) {
         self.fire_client_pick(block, entity, stack, canceled);
     }
+
+    /// Whether a `client_pick` listener's final target may be picked: a block
+    /// loaded and within the block reach plus one of the eyes
+    /// (`handlePickItemFromBlock`), or an entity of the current level epoch
+    /// within the entity interaction range plus three
+    /// (`handlePickItemFromEntity`). A stale-epoch handle names nothing here,
+    /// whatever entity now carries its id.
+    pub(in crate::game) fn client_pick_target_ok(
+        &self,
+        block: Option<BlockPos>,
+        entity: Option<EntityRef>,
+    ) -> bool {
+        if let Some(entity) = entity {
+            return self.native_lifecycle.epoch() == Some(entity.epoch())
+                && self.within_entity_range(entity.id() as i32);
+        }
+        let Some(block) = block else {
+            return false;
+        };
+        if !self.world.loaded(block.x, block.z) {
+            return false;
+        }
+        let Some(eye) = self.eye_position() else {
+            return false;
+        };
+        let pos = [block.x, block.y, block.z];
+        let d2: f64 = (0..3)
+            .map(|a| {
+                let lo = f64::from(pos[a]);
+                (eye[a] - eye[a].clamp(lo, lo + 1.0)).powi(2)
+            })
+            .sum();
+        let range = self.reach() + 1.0;
+        d2 < range * range
+    }
 }
 
 #[cfg(test)]

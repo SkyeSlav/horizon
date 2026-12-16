@@ -115,15 +115,26 @@ impl Game<'_> {
                 let mut stack = None;
                 let mut canceled = false;
                 self.native_client_pick(&mut block, &mut entity, &mut stack, &mut canceled);
-                if canceled {
+                // Clearing both targets cancels, stack or no stack; a final
+                // target outside vanilla reach, or a stale-epoch entity, is
+                // not picked either.
+                if canceled || !self.client_pick_target_ok(block, entity) {
                     return;
                 }
                 let stack = stack.or_else(|| {
                     if let Some(entity) = entity {
                         self.pick_result_of(entity.id() as i32)
                     } else if let Some(block) = block {
+                        // The clone-item hooks answer for the final target,
+                        // then Ctrl-pick copies the block entity's data onto
+                        // whichever stack won (`addBlockDataToItem`).
                         let include_data = self.creative && self.has_control_down();
-                        self.picked_stack([block.x, block.y, block.z], include_data)
+                        let pos = [block.x, block.y, block.z];
+                        let mut stack = self.acting_clone_stack(pos, include_data)?;
+                        if include_data {
+                            self.add_block_data(pos, &mut stack);
+                        }
+                        Some(stack)
                     } else {
                         None
                     }

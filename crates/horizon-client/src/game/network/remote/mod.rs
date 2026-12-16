@@ -2326,7 +2326,10 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
         let mut canceled = false;
         self.0
             .native_client_pick(&mut block, &mut entity, &mut stack, &mut canceled);
-        if canceled {
+        // Clearing both targets cancels; a final target outside vanilla
+        // reach, or a stale-epoch entity, is not sent either. The server
+        // checks reach again, but it cannot recover a discarded epoch.
+        if canceled || !self.0.client_pick_target_ok(block, entity) {
             return;
         }
         if let Some(entity) = entity {
