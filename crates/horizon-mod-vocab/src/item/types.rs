@@ -395,14 +395,16 @@ pub enum EquipmentSlotGroup {
     Saddle,
 }
 
-/// A mod-defined equipment slot group's name, for example `curios:ring`.
+/// A mod-defined equipment slot group's name, for example `curios:ring`, and
+/// the equipment slots it covers.
 ///
 /// Use this to record a modifier for a slot Horizon does not name in
-/// [`EquipmentSlotGroup`]. The name travels as text and is kept unchanged, so
-/// the stack's component stores and round-trips it. Equipment evaluators
-/// match vanilla group names by default, but when `slots` is `Some`, only the
-/// listed equipment slots are considered covered by this named group. When
-/// `slots` is `None`, the named group covers all slots (backward-compatible
+/// [`EquipmentSlotGroup`]. The name and its optional slot coverage travel
+/// together and are kept unchanged, so the stack's component stores and
+/// round-trips both. Equipment evaluators match vanilla group names as usual,
+/// but a named group applies only in its covered slots: when `slots` is
+/// `Some`, only the listed equipment slots are covered by this named group.
+/// When `slots` is `None`, the named group covers all slots (backward-compatible
 /// default).
 ///
 /// Mods can declare which equipment slots a named group covers by setting
@@ -410,7 +412,7 @@ pub enum EquipmentSlotGroup {
 /// [`ItemAttributeModifiers::add_named`/`replace_named`] methods which
 /// accept a `NamedSlotGroup` with the desired coverage.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
-#[wire(via = String)]
+#[wire(via = NamedSlotGroupWire)]
 #[non_exhaustive]
 pub struct NamedSlotGroup {
     /// The group's name, exactly as it was given (for example `curios:ring`).
@@ -419,6 +421,14 @@ pub struct NamedSlotGroup {
     /// When `None`, the named group covers all slots (backward compatible).
     /// When `Some`, only the listed slots are covered.
     pub slots: Option<BTreeSet<EquipmentSlot>>,
+}
+
+/// [`NamedSlotGroup`] as it crosses the wire: its name plus covered slots.
+/// Decoding validates the name.
+#[derive(horizon_mod_api_macros::Wire)]
+struct NamedSlotGroupWire {
+    name: String,
+    slots: Option<BTreeSet<EquipmentSlot>>,
 }
 
 impl NamedSlotGroup {
@@ -463,17 +473,20 @@ impl std::fmt::Display for NamedSlotGroup {
     }
 }
 
-impl From<&NamedSlotGroup> for String {
+impl From<&NamedSlotGroup> for NamedSlotGroupWire {
     fn from(group: &NamedSlotGroup) -> Self {
-        group.name.clone()
+        Self {
+            name: group.name.clone(),
+            slots: group.slots.clone(),
+        }
     }
 }
 
-impl TryFrom<String> for NamedSlotGroup {
+impl TryFrom<NamedSlotGroupWire> for NamedSlotGroup {
     type Error = &'static str;
 
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        NamedSlotGroup::new(name, None)
+    fn try_from(wire: NamedSlotGroupWire) -> Result<Self, Self::Error> {
+        NamedSlotGroup::new(wire.name, wire.slots)
     }
 }
 
@@ -1009,7 +1022,11 @@ mod tests {
     #[test]
     fn named_group_wire_roundtrips_and_refuses_invalid_text() {
         use crate::wire::{Reader, Writer};
-        let group = NamedSlotGroup::new("curios:ring", None).unwrap();
+        let group = NamedSlotGroup::new(
+            "curios:ring",
+            Some(BTreeSet::from([EquipmentSlot::OffHand])),
+        )
+        .unwrap();
         let mut out = Writer::new();
         out.put(&group);
         assert_eq!(
@@ -1019,7 +1036,10 @@ mod tests {
 
         for bad in ["a:b:c", "a:", ":b", "Upper"] {
             let mut out = Writer::new();
-            out.put_str(bad);
+            out.put(&NamedSlotGroupWire {
+                name: bad.to_owned(),
+                slots: None,
+            });
             assert!(
                 Reader::decode::<NamedSlotGroup>(out.bytes()).is_err(),
                 "{bad:?}"
