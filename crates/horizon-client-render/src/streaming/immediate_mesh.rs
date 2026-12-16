@@ -92,11 +92,11 @@ fn neighbours_lit(
 /// touches at most `IMMEDIATE_MESH_LIMIT` player sections plus as many nearby
 /// ones, i.e. a handful of columns, so a linear scan beats hashing into a map
 /// allocated (and grown) per frame.
-fn region_for<'a>(
-    regions: &'a [((i32, i32), Arc<Region>, Arc<crate::mesher::ModelData>)],
+fn region_for(
+    regions: &[((i32, i32), Arc<Region>, Arc<crate::mesher::ModelData>)],
     x: i32,
     z: i32,
-) -> Option<(&'a Arc<Region>, &'a Arc<crate::mesher::ModelData>)> {
+) -> Option<(&Arc<Region>, &Arc<crate::mesher::ModelData>)> {
     regions
         .iter()
         .find(|&&(c, _, _)| c == (x, z))

@@ -4956,10 +4956,14 @@ fn order_column_sections(
 }
 
 /// The mod block entity data of the 3x3 columns around (`x`, `z`), snapshotted for a mesh job
-/// (`BlockAndTintGetter::model_data`); empty when no section geometry renderer is registered,
-/// so a world without one pays nothing per job.
+/// (`BlockAndTintGetter::model_data`); empty when neither a section geometry renderer nor a
+/// custom tint source is registered, so a world without one pays nothing per job. The reserved
+/// saved-compound keys (`id`, `x`, `y`, `z`, `Items`) are left out, as the fields contract
+/// states, even when a server update tag carried them into the stored compound.
 pub(super) fn model_data_snapshot(world: &World, x: i32, z: i32) -> Arc<ModelData> {
-    if !crate::mesher::has_section_geometry() || !world.block_entities.has_mods() {
+    if (!crate::mesher::has_section_geometry() && !crate::mesher::has_custom_block_tint_sources())
+        || !world.block_entities.has_mods()
+    {
         return Arc::from([]);
     }
     let mut out = Vec::new();
@@ -4967,7 +4971,11 @@ pub(super) fn model_data_snapshot(world: &World, x: i32, z: i32) -> Arc<ModelDat
         for dx in -1..=1 {
             for pos in world.block_entities.mods_in((x + dx, z + dz)) {
                 if let Some(BlockEntity::Mod(entity)) = world.block_entities.get(pos) {
-                    out.push(([pos.0, pos.1, pos.2], Arc::new(entity.nbt.clone())));
+                    let mut nbt = entity.nbt.clone();
+                    for key in ["id", "x", "y", "z", "Items"] {
+                        nbt.remove(&horizon_core::nbt::JavaString::from(key));
+                    }
+                    out.push(([pos.0, pos.1, pos.2], Arc::new(nbt)));
                 }
             }
         }
