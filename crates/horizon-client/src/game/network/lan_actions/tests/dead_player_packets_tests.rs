@@ -257,20 +257,38 @@ fn a_dead_creative_guest_throws_a_stack_out_of_the_creative_screen() {
             host.play.entry(1).or_default();
             item
         };
-        // Before and after the body's removal tick alike: vanilla drops
-        // both, so send the throw twice and expect two item entities.
-        for expected in 1..=2 {
-            game.lan_guest_packet(
-                1,
-                S::SetCreativeModeSlot(play::SetCreativeModeSlot {
-                    slot: -1,
-                    item: item.clone(),
-                }),
-            );
-            assert_eq!(game.dropped.len(), expected, "the thrown stack dropped");
-            let dropped = game.dropped.last().unwrap();
-            assert_eq!(&*dropped.stack.item, "minecraft:stone");
-            assert_eq!(dropped.stack.count, 2);
+        game.lan_guest_packet(
+            1,
+            S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: -1,
+                item: item.clone(),
+            }),
+        );
+        assert_eq!(game.dropped.len(), 1);
+        let dropped = game.dropped.last().unwrap();
+        assert_eq!(&*dropped.stack.item, "minecraft:stone");
+        assert_eq!(dropped.stack.count, 2);
+
+        let index = game.guest_index(1).unwrap();
+        for _ in 0..20 {
+            game.guest_tick_death(index);
         }
+        let guest = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(guest.death_time, 20);
+        assert!(!guest.body_present());
+        assert_eq!(game.dropped.len(), 1);
+
+        // The second throw is after the twentieth death tick removed the body.
+        game.lan_guest_packet(
+            1,
+            S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: -1,
+                item: item.clone(),
+            }),
+        );
+        assert_eq!(game.dropped.len(), 2);
+        let dropped = game.dropped.last().unwrap();
+        assert_eq!(&*dropped.stack.item, "minecraft:stone");
+        assert_eq!(dropped.stack.count, 2);
     });
 }
