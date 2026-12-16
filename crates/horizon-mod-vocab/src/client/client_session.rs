@@ -286,3 +286,52 @@ impl ClientFishingHook {
         Self { position, biting }
     }
 }
+
+/// Why the last multiplayer connection ended, read with
+/// `ClientSession::client_last_disconnect`. Coarse on purpose: the reason text
+/// carries the detail, and a mod deciding whether to reconnect must not retry
+/// a kick or a ban.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum ClientDisconnectKind {
+    /// The player left on purpose. Nothing to retry.
+    UserQuit,
+    /// The server removed the player: a kick, a ban, or a whitelist refusal.
+    Kicked,
+    /// The server closed or is restarting.
+    ServerClosed,
+    /// The connection itself failed: a timeout, a reset, or a protocol error.
+    NetworkError,
+    /// Anything else, including a server reason this client does not classify.
+    Other,
+}
+
+/// The last multiplayer disconnect, read with
+/// `ClientSession::client_last_disconnect`: the reason as shown to the player,
+/// the server address in the form `TitleRequest::Connect` accepts, and a coarse
+/// kind. Kept after the disconnect so a mod on the disconnected screen can
+/// decide whether to ask for a reconnect; cleared when a new connection starts.
+/// Friend-invite secrets are redacted from the address, as in `ClientServer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientDisconnect {
+    /// The disconnect reason as shown to the player; empty for a user quit.
+    pub reason: String,
+    /// The last server address (`host` or `host:port`), when there was one.
+    pub address: Option<String>,
+    /// The coarse kind of disconnect.
+    pub kind: ClientDisconnectKind,
+}
+
+impl ClientDisconnect {
+    /// A disconnect from its parts.
+    pub fn new(reason: String, address: Option<String>, kind: ClientDisconnectKind) -> Self {
+        Self {
+            reason,
+            address,
+            kind,
+        }
+    }
+}
