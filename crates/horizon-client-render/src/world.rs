@@ -876,6 +876,85 @@ impl World {
     pub fn set(&mut self, x: i32, y: i32, z: i32, state: BlockStateId) -> crate::Result<()> {
         self.set_with_notification(x, y, z, state, true)
     }
+    /// Marks the sections a block at (`x`, `y`, `z`) can reach for remeshing, as a write
+    /// there would, without changing its state: a block entity whose data changed
+    /// (`BlockAndTintGetter::model_data`) redraws its section and the neighbours across a
+    /// face. Nothing outside the resident chunks or the world's height is marked.
+    pub fn mark_block_dirty(&mut self, x: i32, y: i32, z: i32) {
+        let (x, z) = self.stored_column(x, z);
+        let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
+            return;
+        };
+        let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
+        if chunk.section_index(y).is_none() {
+            return;
+        }
+        self.mark_sections_dirty(x, y, z, min_y, sections);
+    }
+    fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
+        // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
+        // the sections it can reach: this section, the one above/below
+        // only on a section face, and a neighbour column only on a chunk
+        // border (the diagonal only where both borders meet).
+        let sy = (y - min_y) >> 4;
+        let local_y = y & 15;
+        let record_immediate = self.player_edit_depth > 0;
+        let mark = |dirty: &mut DirtySections, immediate: &mut DirtySections, bx: i32, bz: i32| {
+            let mut insert = |section: (i32, i32, i32)| {
+                dirty.insert(section);
+                if record_immediate {
+                    immediate.insert(section);
+                }
+            };
+            insert((bx >> 4, sy, bz >> 4));
+            if local_y == 0 && sy > 0 {
+                insert((bx >> 4, sy - 1, bz >> 4));
+            }
+            if local_y == 15 && sy + 1 < sections {
+                insert((bx >> 4, sy + 1, bz >> 4));
+            }
+        };
+        let (bx, bz) = (x & 15, z & 15);
+        mark(&mut self.dirty_sections, &mut self.immediate_sections, x, z);
+        if bx == 0 {
+            mark(
+                &mut self.dirty_sections,
+                &mut self.immediate_sections,
+                x - 1,
+                z,
+            );
+        } else if bx == 15 {
+            mark(
+                &mut self.dirty_sections,
+                &mut self.immediate_sections,
+                x + 1,
+                z,
+            );
+        }
+        if bz == 0 {
+            mark(
+                &mut self.dirty_sections,
+                &mut self.immediate_sections,
+                x,
+                z - 1,
+            );
+        } else if bz == 15 {
+            mark(
+                &mut self.dirty_sections,
+                &mut self.immediate_sections,
+                x,
+                z + 1,
+            );
+        }
+        if (bx == 0 || bx == 15) && (bz == 0 || bz == 15) {
+            mark(
+                &mut self.dirty_sections,
+                &mut self.immediate_sections,
+                if bx == 0 { x - 1 } else { x + 1 },
+                if bz == 0 { z - 1 } else { z + 1 },
+            );
+        }
+    }
     /// Store a state while controlling whether the change enters the client block log.
     pub fn set_with_notification(
         &mut self,
@@ -923,69 +1002,7 @@ impl World {
                 writes.push(((x, y, z), previous, state.0, recorder_order()));
             }
             self.mark_dirty((x >> 4, z >> 4));
-            // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
-            // the sections it can reach: this section, the one above/below
-            // only on a section face, and a neighbour column only on a chunk
-            // border (the diagonal only where both borders meet).
-            let sy = (y - min_y) >> 4;
-            let local_y = y & 15;
-            let record_immediate = self.player_edit_depth > 0;
-            let mark =
-                |dirty: &mut DirtySections, immediate: &mut DirtySections, bx: i32, bz: i32| {
-                    let mut insert = |section: (i32, i32, i32)| {
-                        dirty.insert(section);
-                        if record_immediate {
-                            immediate.insert(section);
-                        }
-                    };
-                    insert((bx >> 4, sy, bz >> 4));
-                    if local_y == 0 && sy > 0 {
-                        insert((bx >> 4, sy - 1, bz >> 4));
-                    }
-                    if local_y == 15 && sy + 1 < sections {
-                        insert((bx >> 4, sy + 1, bz >> 4));
-                    }
-                };
-            let (bx, bz) = (x & 15, z & 15);
-            mark(&mut self.dirty_sections, &mut self.immediate_sections, x, z);
-            if bx == 0 {
-                mark(
-                    &mut self.dirty_sections,
-                    &mut self.immediate_sections,
-                    x - 1,
-                    z,
-                );
-            } else if bx == 15 {
-                mark(
-                    &mut self.dirty_sections,
-                    &mut self.immediate_sections,
-                    x + 1,
-                    z,
-                );
-            }
-            if bz == 0 {
-                mark(
-                    &mut self.dirty_sections,
-                    &mut self.immediate_sections,
-                    x,
-                    z - 1,
-                );
-            } else if bz == 15 {
-                mark(
-                    &mut self.dirty_sections,
-                    &mut self.immediate_sections,
-                    x,
-                    z + 1,
-                );
-            }
-            if (bx == 0 || bx == 15) && (bz == 0 || bz == 15) {
-                mark(
-                    &mut self.dirty_sections,
-                    &mut self.immediate_sections,
-                    if bx == 0 { x - 1 } else { x + 1 },
-                    if bz == 0 { z - 1 } else { z + 1 },
-                );
-            }
+            self.mark_sections_dirty(x, y, z, min_y, sections);
             if lit {
                 self.light_edits.push(((x, y, z), previous, state.0));
             } else {
