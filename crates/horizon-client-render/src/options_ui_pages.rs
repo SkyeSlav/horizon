@@ -157,39 +157,6 @@ impl OptionsUi {
         }
     }
 
-    /// A registered page's row was pressed: a key row waits for a key, any other row hears it.
-    pub(super) fn page_act(&mut self, page: usize, r: usize, shift: bool) -> Vec<Event> {
-        let Some(registered) = registered().get(page) else {
-            return Vec::new();
-        };
-        let mut rows = Vec::new();
-        registered.rows(&mut rows);
-        match rows.get(r) {
-            Some(added::Row::Key { .. }) => {
-                self.selected_key = Some(PAGE_KEY);
-                self.selected_page_key = Some((page, r));
-                Vec::new()
-            }
-            // The game binds the next controller button, as on the controller settings.
-            Some(added::Row::PadBind { action, .. }) => {
-                self.selected_pad_action = Some(*action);
-                Vec::new()
-            }
-            Some(_) => {
-                registered.act(
-                    r,
-                    if shift {
-                        added::Act::PressBack
-                    } else {
-                        added::Act::Press
-                    },
-                );
-                vec![Event::Changed]
-            }
-            None => Vec::new(),
-        }
-    }
-
     pub(super) fn bind_page_key(&mut self, value: String) -> Vec<Event> {
         let Some((i, k)) = self.selected_page_key.take() else {
             return Vec::new();
