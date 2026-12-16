@@ -31,6 +31,9 @@ impl OptionsUi {
     pub(super) fn shell_mut(&mut self) -> Option<&mut dyn shell::Hosted> {
         self.graphics.screen.output = self.output;
         self.shader.screen.rays = self.output.rays;
+        // A registered row's pad binding is named with the connected controller's glyphs.
+        self.extras.screen.glyphs = self.pad_glyphs;
+        self.added.screen.glyphs = self.pad_glyphs;
         match self.page() {
             Page::Extras => Some(&mut self.extras),
             Page::Added(i) => {

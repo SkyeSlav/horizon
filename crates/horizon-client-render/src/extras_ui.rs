@@ -3,8 +3,7 @@
 //! add (`horizon_hooks::pages::Place::Extras`) keep theirs.
 use crate::{
     extras::{self, Item},
-    gamepad::{self, GlyphStyle},
-    lang,
+    gamepad, lang,
     options_ui::{Event, Page},
     pad_glyph::{Glyph, Glyphs},
     settings::Settings,
@@ -75,17 +74,34 @@ fn group_named<'a>(
     &mut groups[at]
 }
 
-/// One registered row as a shell row; a heading is the caller's group change, not a row.
-fn added_shell_row(
+/// One registered row as shell rows; a heading is the caller's group change, not a row. A text
+/// row wraps into a note row a line, as the old converter wrapped it: the shell ellipsizes a
+/// note, so one row would cut a paragraph off. `glyphs` is the connected controller's resolved
+/// family, as the game resolved it this frame (`OptionsUi::pad_glyphs`).
+fn added_shell_rows(
     page: usize,
     r: usize,
     row: added::Row,
     s: &Settings,
     section: &dyn added::Page,
-) -> Option<Row<ExtraRow>> {
+    glyphs: Glyphs,
+) -> Vec<Row<ExtraRow>> {
     let id = ExtraRow::Added(page, r);
+    if let added::Row::Text { text, .. } = row {
+        let about = section.tooltip(r).map(label_text);
+        return crate::options_ui::wrap(&text, 64)
+            .into_iter()
+            .map(|line| {
+                let row = Row::new(id, line, Value::Note).live(false);
+                match &about {
+                    Some(about) => row.about(about.clone()),
+                    None => row,
+                }
+            })
+            .collect();
+    }
     let row = match row {
-        added::Row::Heading(_) => return None,
+        added::Row::Heading(_) => return Vec::new(),
         added::Row::Note(text) => Row::new(id, text, Value::Note).live(false),
         added::Row::Toggle { label, on } => Row::new(id, lang::get(label), Value::Switch(on)),
         added::Row::Cycle { label, value } => {
@@ -102,7 +118,6 @@ fn added_shell_row(
         added::Row::Button { label, active, .. } => {
             Row::new(id, lang::get(label), Value::Press).live(active)
         }
-        added::Row::Text { text, .. } => Row::new(id, text, Value::Note).live(false),
         added::Row::Key { label, key } => {
             let key = crate::keybinds::display_name(&key).plain();
             Row::new(
@@ -112,7 +127,6 @@ fn added_shell_row(
             )
         }
         added::Row::PadBind { label, action } => {
-            let glyphs = Glyphs::of(&s.controller, GlyphStyle::Auto);
             let shared = match s.controller.binding(action) {
                 Some(button) if s.controller.conflicts(action) => s
                     .controller
@@ -126,7 +140,7 @@ fn added_shell_row(
             let binding = Binding {
                 capture: Capture::Pad(action),
                 shown: Shown::Pad {
-                    glyph: Glyph::of(GlyphOf::Bound(action), &s.controller, glyphs),
+                    glyph: Glyph::of(gamepad::GlyphOf::Bound(action), &s.controller, glyphs),
                 },
                 shared,
                 reset: Reset::None,
@@ -136,16 +150,16 @@ fn added_shell_row(
         added::Row::Read { label, value } => {
             Row::new(id, lang::get(label), Value::Read(label_text(value)))
         }
-        _ => return None,
+        _ => return Vec::new(),
     };
-    Some(match section.tooltip(r) {
+    vec![match section.tooltip(r) {
         Some(about) => row.about(label_text(about)),
         None => row,
-    })
+    }]
 }
 
 /// The sections' rows, in the groups their titles and headings name.
-fn add_sections(groups: &mut Vec<Group<ExtraRow>>, s: &Settings) {
+fn add_sections(groups: &mut Vec<Group<ExtraRow>>, s: &Settings, glyphs: Glyphs) {
     for (page, section) in sections() {
         let mut rows = Vec::new();
         section.rows(&mut rows);
@@ -155,9 +169,8 @@ fn add_sections(groups: &mut Vec<Group<ExtraRow>>, s: &Settings) {
                 name = key;
                 continue;
             }
-            if let Some(row) = added_shell_row(page, r, row, s, section) {
-                group_named(groups, name).rows.push(row);
-            }
+            let rows = added_shell_rows(page, r, row, s, section, glyphs);
+            group_named(groups, name).rows.extend(rows);
         }
     }
 }
@@ -222,9 +235,12 @@ fn zoom_rows(s: &Settings) -> Vec<Row<ExtraRow>> {
     rows
 }
 
-/// The page itself holds nothing: everything it shows is in the settings.
+/// The page itself holds nothing: everything it shows is in the settings, bar the glyphs a
+/// section's pad binding is named with: the host sets them from the connected controller.
 #[derive(Default)]
-pub(crate) struct ExtrasScreen;
+pub(crate) struct ExtrasScreen {
+    pub(crate) glyphs: Glyphs,
+}
 
 impl Screen for ExtrasScreen {
     type Page = ();
@@ -242,7 +258,7 @@ impl Screen for ExtrasScreen {
         for (_, section) in sections() {
             section.rows(&mut added);
         }
-        shell::stamp_of(&(&s.extras, &s.mods, &s.controller, added))
+        shell::stamp_of(&(&s.extras, &s.mods, &s.controller, self.glyphs, added))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<(), ExtraRow>> {
         let mut groups = vec![Group {
@@ -262,7 +278,7 @@ impl Screen for ExtrasScreen {
                 }
             }
         }
-        add_sections(&mut groups, s);
+        add_sections(&mut groups, s, self.glyphs);
         // A heading whose rows all come from sections (Third person's own name tag) shows only
         // when a section fills it: the plain executable registers none.
         groups.retain(|g| !g.rows.is_empty());
@@ -317,6 +333,8 @@ impl Screen for ExtrasScreen {
 pub(crate) struct AddedScreen {
     /// Its index among the registered pages; the host sets it when the page opens.
     pub(crate) page: usize,
+    /// The glyphs a pad binding is named with: the host sets them from the connected controller.
+    pub(crate) glyphs: Glyphs,
 }
 
 impl AddedScreen {
@@ -339,7 +357,7 @@ impl Screen for AddedScreen {
         if let Some(page) = self.registered() {
             page.rows(&mut rows);
         }
-        shell::stamp_of(&(self.page, &s.controller, rows))
+        shell::stamp_of(&(self.page, &s.controller, self.glyphs, rows))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<(), ExtraRow>> {
         let Some(page) = self.registered() else {
@@ -354,9 +372,8 @@ impl Screen for AddedScreen {
                 name = key;
                 continue;
             }
-            if let Some(row) = added_shell_row(self.page, r, row, s, page) {
-                group_named(&mut groups, name).rows.push(row);
-            }
+            let rows = added_shell_rows(self.page, r, row, s, page, self.glyphs);
+            group_named(&mut groups, name).rows.extend(rows);
         }
         groups.retain(|g| !g.rows.is_empty());
         vec![Sheet::new(
@@ -397,7 +414,7 @@ mod tests {
     const SIZE: (f32, f32) = (854.0, 480.0);
 
     fn rows_of(s: &Settings) -> Vec<Row<ExtraRow>> {
-        let sheets = ExtrasScreen.sheets(s);
+        let sheets = ExtrasScreen::default().sheets(s);
         let groups = sheets.into_iter().flat_map(|sheet| sheet.groups);
         groups.flat_map(|group| group.rows).collect()
     }
@@ -449,7 +466,7 @@ mod tests {
                 Output::Bind(Capture::Key(extras::SORT_KEY))
             ]
         );
-        ExtrasScreen.wheel_step(&mut s, row, true);
+        ExtrasScreen::default().wheel_step(&mut s, row, true);
         assert_eq!(s.extras.sort_key, key);
 
         let shader_row = ExtraRow::Item(Item::ShaderPackKey);
@@ -462,7 +479,7 @@ mod tests {
                 Output::Bind(Capture::Key(extras::SHADER_PACK_KEY))
             ]
         );
-        ExtrasScreen.wheel_step(&mut s, shader_row, true);
+        ExtrasScreen::default().wheel_step(&mut s, shader_row, true);
         assert_eq!(s.extras.shader_pack_key, shader_key);
     }
 
@@ -507,7 +524,7 @@ mod tests {
     #[test]
     fn the_wheel_flips_a_switch_and_leaves_the_mod_to_scroll() {
         let mut s = Settings::default();
-        let mut screen = ExtrasScreen;
+        let mut screen = ExtrasScreen::default();
         let row = ExtraRow::Item(Item::Sort);
         assert_eq!(
             screen.wheel_step(&mut s, row, true),
@@ -683,7 +700,7 @@ mod tests {
     fn a_section_joins_the_group_its_title_names_and_heads_its_own() {
         with_section();
         let s = Settings::default();
-        let sheets = ExtrasScreen.sheets(&s);
+        let sheets = ExtrasScreen::default().sheets(&s);
         let groups = &sheets[0].groups;
         let ids = |name: &str| -> Vec<ExtraRow> {
             let group = groups.iter().find(|g| g.name == name).unwrap();
@@ -721,7 +738,7 @@ mod tests {
         let value = |s: &Settings, id| rows_of(s).into_iter().find(|r| r.id == id).unwrap().value;
         assert_eq!(value(&s, switch), Value::Switch(true));
         let step = ExtraRow::Added(1, 2);
-        let mut screen = ExtrasScreen;
+        let mut screen = ExtrasScreen::default();
         screen.press(&mut s, step, true);
         assert_eq!(value(&s, step), Value::Choice("-1".into()));
         assert!(screen.wheel_step(&mut s, step, false).is_some());

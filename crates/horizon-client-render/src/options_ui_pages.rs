@@ -2,7 +2,6 @@
 //! buttons), and the pages crates above the engine register (`horizon_hooks::pages`, docs/layers.md
 //! "Platform registries") with their entries on Horizon Settings. Kept out of options_ui.rs.
 use super::*;
-use crate::pad_glyph::Glyph;
 use horizon_hooks::pages as added;
 
 /// `selected_key` while a registered page's key waits (`selected_page_key`: page, row).
@@ -303,7 +302,7 @@ mod tests {
         // Rows: the heading (0), the switch (1), the step (2), the key (3), on the shell.
         let size = (854.0, 480.0);
         let atlas = super::super::tests::atlas();
-        let mut click_row = |ui: &mut OptionsUi, s: &mut Settings, r: usize, shift: bool| {
+        let click_row = |ui: &mut OptionsUi, s: &mut Settings, r: usize, shift: bool| {
             ui.added.screen.page = 0;
             let (x, y) = ui
                 .added
@@ -328,10 +327,25 @@ mod tests {
         assert_eq!(events, [Event::Changed]);
         assert_eq!(*SAMPLE.key.lock().unwrap(), "key.keyboard.z");
         assert_eq!(ui.selected_key, None);
-        // The volume slider acts on the shell.
-        click_row(&mut ui, &mut s, 4, false);
+        // The volume slider acts on the shell: a press on its track sets it there, where a
+        // press on its name only focuses it, so click the track's middle.
+        ui.added.screen.page = 0;
+        let (_, y) = ui
+            .added
+            .point_at(&s, size, crate::extras_ui::ExtraRow::Added(0, 4));
+        let (track_x, track_w) = crate::settings_shell::Columns::of(size.0, size.1).track();
+        ui.click(
+            &mut s,
+            &atlas,
+            track_x + track_w / 2.0,
+            y,
+            size,
+            [854, 480],
+            false,
+            false,
+        );
         let volume = *SAMPLE.volume.lock().unwrap();
-        assert!(volume > 0.0, "{volume}");
+        assert!((0.45..0.55).contains(&volume), "{volume}");
         // The page's tooltip for its switch is the shell row's about.
         ui.added.screen.page = 0;
         let sheets = crate::settings_shell::Screen::sheets(&ui.added.screen, &s);
