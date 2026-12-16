@@ -90,18 +90,47 @@ impl Game<'_> {
                 // Minecraft.pickBlockOrEntity -> the server's handlePickItemFromBlock:
                 // the block's clone item, with its block entity's data on Ctrl in
                 // creative, picked from the inventory (`pick_into_inventory`).
-                if let Some(entity) = self.pick_entity_hit() {
-                    // handlePickItemFromEntity: the entity's pick result.
-                    if let Some(stack) = entity.and_then(|id| self.pick_result_of(id)) {
-                        let infinite = self.creative;
-                        self.pick_into_inventory(&stack, infinite);
+                let mut block = None;
+                let mut entity = None;
+                if let Some(hit) = self.pick_entity_hit() {
+                    entity = hit.and_then(|id| {
+                        self.native_lifecycle
+                            .epoch()
+                            .map(|epoch| mod_api::EntityRef::new(epoch, id as u32))
+                    });
+                    if hit.is_some() && entity.is_none() {
+                        // No epoch to name the entity with: vanilla pick stands.
+                        if let Some(stack) = hit.and_then(|id| self.pick_result_of(id)) {
+                            let infinite = self.creative;
+                            self.pick_into_inventory(&stack, infinite);
+                        }
+                        return;
                     }
                 } else if let Some(hit) = self.pick() {
-                    let include_data = self.creative && self.has_control_down();
-                    if let Some(stack) = self.picked_stack(hit.pos, include_data) {
-                        let infinite = self.creative;
-                        self.pick_into_inventory(&stack, infinite);
+                    block = Some(mod_api::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]));
+                }
+                if block.is_none() && entity.is_none() {
+                    return;
+                }
+                let mut stack = None;
+                let mut canceled = false;
+                self.native_client_pick(&mut block, &mut entity, &mut stack, &mut canceled);
+                if canceled {
+                    return;
+                }
+                let stack = stack.or_else(|| {
+                    if let Some(entity) = entity {
+                        self.pick_result_of(entity.id() as i32)
+                    } else if let Some(block) = block {
+                        let include_data = self.creative && self.has_control_down();
+                        self.picked_stack([block.x, block.y, block.z], include_data)
+                    } else {
+                        None
                     }
+                });
+                if let Some(stack) = stack {
+                    let infinite = self.creative;
+                    self.pick_into_inventory(&stack, infinite);
                 }
             }
             _ => {}
