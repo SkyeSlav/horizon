@@ -22,6 +22,13 @@ pub struct UdpDatagram {
     pub bytes: Vec<u8>,
 }
 
+impl UdpDatagram {
+    /// One received datagram from `source` (`host:port` text) with its bytes.
+    pub fn new(source: String, bytes: Vec<u8>) -> Self {
+        Self { source, bytes }
+    }
+}
+
 /// Why `ClientHost::open_udp_socket` refused to open a socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]

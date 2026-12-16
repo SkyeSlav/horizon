@@ -96,10 +96,9 @@ impl UdpDatagramSocket for StdUdpSocket {
                     break 'sockets;
                 }
                 match socket.recv_from(&mut buf) {
-                    Ok((len, source)) => out.push(UdpDatagram {
-                        source: source.to_string(),
-                        bytes: buf[..len].to_vec(),
-                    }),
+                    Ok((len, source)) => {
+                        out.push(UdpDatagram::new(source.to_string(), buf[..len].to_vec()))
+                    }
                     Err(_) => break,
                 }
             }
