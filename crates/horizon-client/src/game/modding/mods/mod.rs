@@ -2045,6 +2045,7 @@ impl Game<'_> {
         self.prepared_world_texts
             .borrow_mut()
             .retire_disabled(&self.settings.mods.disabled);
+        self.close_udp_sockets_of_disabled(&self.settings.mods.disabled);
         self.mods.apply_code_switches(&self.settings.mods.disabled);
     }
 }

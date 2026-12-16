@@ -1,5 +1,6 @@
 //! Client mod UDP datagram sockets (`ClientHost::open_udp_socket`): a voice-chat style
 //! transport beside the game connection, whose custom payload route covers handshakes only.
+use crate::wire::{Reader, Wire, WireError, Writer};
 use crate::{AccessRefusal, NoBackend};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,21 +113,37 @@ impl std::fmt::Debug for dyn UdpDatagramSocket {
 
 /// The standard-library socket behind [`UdpSocketRef`]: an ephemeral non-blocking bind.
 pub struct StdUdpSocket {
-    socket: Mutex<Option<UdpSocket>>,
+    sockets: Mutex<Vec<UdpSocket>>,
     local: SocketAddr,
     closed: AtomicBool,
 }
 
 impl StdUdpSocket {
-    /// Bind an ephemeral local port on all interfaces.
+    /// Bind ephemeral local ports on all interfaces, IPv4 and IPv6 when available.
     pub fn bind() -> Result<Arc<Self>, UdpRefusal> {
-        let socket = UdpSocket::bind(("0.0.0.0", 0)).map_err(|_| UdpRefusal::BindFailed)?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|_| UdpRefusal::BindFailed)?;
-        let local = socket.local_addr().map_err(|_| UdpRefusal::BindFailed)?;
+        let mut sockets = Vec::new();
+        let mut local = None;
+        if let Ok(socket) = UdpSocket::bind(("0.0.0.0", 0)) {
+            if socket.set_nonblocking(true).is_ok() {
+                if let Ok(addr) = socket.local_addr() {
+                    local = Some(addr);
+                    sockets.push(socket);
+                }
+            }
+        }
+        if let Ok(socket) = UdpSocket::bind(("[::]", 0)) {
+            if socket.set_nonblocking(true).is_ok() {
+                if let Ok(addr) = socket.local_addr() {
+                    if local.is_none() {
+                        local = Some(addr);
+                    }
+                    sockets.push(socket);
+                }
+            }
+        }
+        let local = local.ok_or(UdpRefusal::BindFailed)?;
         Ok(Arc::new(Self {
-            socket: Mutex::new(Some(socket)),
+            sockets: Mutex::new(sockets),
             local,
             closed: AtomicBool::new(false),
         }))
@@ -143,36 +160,54 @@ impl UdpDatagramSocket for StdUdpSocket {
     }
 
     fn send_to(&self, destination: &str, bytes: &[u8]) -> Result<u32, UdpSendError> {
+        if self.is_closed() {
+            return Err(UdpSendError::Closed);
+        }
         if bytes.len() > MAX_UDP_DATAGRAM {
             return Err(UdpSendError::TooLarge);
         }
-        let addr = destination
+        let addrs = destination
             .to_socket_addrs()
-            .ok()
-            .and_then(|mut addrs| addrs.next())
-            .ok_or(UdpSendError::BadDestination)?;
-        let guard = self.socket.lock().unwrap();
-        let socket = guard.as_ref().ok_or(UdpSendError::Closed)?;
-        socket
-            .send_to(bytes, addr)
-            .map(|sent| sent as u32)
-            .map_err(|_| UdpSendError::Failed)
+            .map_err(|_| UdpSendError::BadDestination)?;
+        let guard = self.sockets.lock().unwrap();
+        if self.is_closed() || guard.is_empty() {
+            return Err(UdpSendError::Closed);
+        }
+        for addr in addrs {
+            let Some(socket) = guard.iter().find(|socket| {
+                socket
+                    .local_addr()
+                    .is_ok_and(|local| local.is_ipv4() == addr.is_ipv4())
+            }) else {
+                continue;
+            };
+            return socket
+                .send_to(bytes, addr)
+                .map(|sent| sent as u32)
+                .map_err(|_| UdpSendError::Failed);
+        }
+        Err(UdpSendError::BadDestination)
     }
 
     fn poll(&self) -> Vec<UdpDatagram> {
         let mut out = Vec::new();
-        let guard = self.socket.lock().unwrap();
-        let Some(socket) = guard.as_ref() else {
+        let guard = self.sockets.lock().unwrap();
+        if guard.is_empty() {
             return out;
-        };
+        }
         let mut buf = [0u8; MAX_UDP_DATAGRAM];
-        while out.len() < MAX_UDP_POLL {
-            match socket.recv_from(&mut buf) {
-                Ok((len, source)) => out.push(UdpDatagram {
-                    source: source.to_string(),
-                    bytes: buf[..len].to_vec(),
-                }),
-                Err(_) => break,
+        'sockets: for socket in guard.iter() {
+            loop {
+                if out.len() >= MAX_UDP_POLL {
+                    break 'sockets;
+                }
+                match socket.recv_from(&mut buf) {
+                    Ok((len, source)) => out.push(UdpDatagram {
+                        source: source.to_string(),
+                        bytes: buf[..len].to_vec(),
+                    }),
+                    Err(_) => break,
+                }
             }
         }
         out
@@ -184,8 +219,8 @@ impl UdpDatagramSocket for StdUdpSocket {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        if let Ok(mut guard) = self.socket.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.sockets.lock() {
+            guard.clear();
         }
     }
 }
@@ -193,6 +228,10 @@ impl UdpDatagramSocket for StdUdpSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn port_of(addr: &str) -> u16 {
+        addr.rsplit(':').next().unwrap().parse().unwrap()
+    }
 
     fn wait_poll(socket: &StdUdpSocket) -> Vec<UdpDatagram> {
         for _ in 0..200 {
@@ -210,11 +249,16 @@ mod tests {
         let a = StdUdpSocket::bind().unwrap();
         let b = StdUdpSocket::bind().unwrap();
         assert!(!a.local_addr().is_empty());
-        a.send_to(&b.local_addr(), b"ping").unwrap();
+        let b_port = port_of(&b.local_addr());
+        a.send_to(&format!("127.0.0.1:{b_port}"), b"ping")
+            .unwrap();
         let got = wait_poll(&b);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].bytes, b"ping");
-        assert_eq!(got[0].source, a.local_addr());
+        assert_eq!(
+            got[0].source,
+            format!("127.0.0.1:{}", port_of(&a.local_addr()))
+        );
         b.send_to(&got[0].source, b"pong").unwrap();
         let back = wait_poll(&a);
         assert_eq!(back[0].bytes, b"pong");
@@ -236,5 +280,43 @@ mod tests {
             a.send_to("not a destination", b"x"),
             Err(UdpSendError::BadDestination)
         );
+    }
+
+    #[test]
+    fn closed_socket_refuses_oversized_send_as_closed() {
+        let a = StdUdpSocket::bind().unwrap();
+        a.close();
+        assert_eq!(
+            a.send_to("127.0.0.1:9", &vec![0u8; MAX_UDP_DATAGRAM + 1]),
+            Err(UdpSendError::Closed)
+        );
+    }
+
+    #[test]
+    fn ipv6_loopback_exchange_when_available() {
+        let Ok(receiver) = UdpSocket::bind(("[::1]", 0)) else {
+            return;
+        };
+        receiver.set_nonblocking(true).unwrap();
+        let a = StdUdpSocket::bind().unwrap();
+        let dest = receiver.local_addr().unwrap().to_string();
+        if a.send_to(&dest, b"six").is_err() {
+            return;
+        }
+        let mut buf = [0u8; MAX_UDP_DATAGRAM];
+        let mut source = None;
+        for _ in 0..200 {
+            if let Ok((len, from)) = receiver.recv_from(&mut buf) {
+                assert_eq!(&buf[..len], b"six");
+                source = Some(from);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let source = source.expect("IPv6 datagram not received");
+        receiver.send_to(b"reply", source).unwrap();
+        let got = wait_poll(&a);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].bytes, b"reply");
     }
 }

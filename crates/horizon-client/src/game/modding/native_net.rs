@@ -116,6 +116,24 @@ impl Game<'_> {
             }
         }
     }
+
+    /// Close and forget UDP sockets held by disabled mods, keeping other owners' sockets.
+    pub(super) fn close_udp_sockets_of_disabled(
+        &self,
+        disabled: &std::collections::BTreeSet<String>,
+    ) {
+        if let Ok(mut sockets) = self.native_net.udp_sockets.lock() {
+            sockets.retain(|(owner, weak)| {
+                if !disabled.contains(owner) {
+                    return true;
+                }
+                if let Some(socket) = weak.upgrade() {
+                    socket.close();
+                }
+                false
+            });
+        }
+    }
 }
 
 #[cfg(test)]

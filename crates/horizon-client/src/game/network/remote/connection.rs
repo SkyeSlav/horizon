@@ -894,7 +894,6 @@ impl Game<'_> {
         self.music.stop_playing(None, &mut self.audio);
         self.audio.stop_all();
         self.audio.unplace_mod_audio_streams();
-        self.close_udp_sockets();
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
@@ -908,6 +907,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             self.native_client_disconnecting();
         }
+        self.close_udp_sockets();
         if let Some(mut r) = self.remote.take() {
             self.sky_darken_memo.set(None);
             r.session.disconnect();
