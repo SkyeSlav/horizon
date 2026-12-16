@@ -175,8 +175,9 @@ open merchant menu reads `Ok(Some(vec![]))` until its offers arrive; `Err(LevelR
 means the copy couldn't be read. Reading selects nothing, buys nothing and sends nothing; the
 server still decides every trade. `menu.merchant_selected_trade(host)` reads which of those
 offers the player has selected, as an index into the same list, with the same `Ok(None)` for a
-stale, foreign or non-merchant menu; a merchant menu whose offers have not arrived yet still
-reads `Ok(Some(0))`, so check the index against the offers before using it. The villager's own
+stale, foreign or non-merchant menu; a fresh menu starts at 0 and later reads return the raw
+hint even if refreshed offers are empty or shrunk, so check the index against the offers before
+using it. The villager's own
 profession and level are on its
 `MerchantRef` ([Villager professions](../../how-to/entities/villager-professions.md#reading-a-villager-on-the-client)).
 

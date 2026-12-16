@@ -207,9 +207,9 @@ pub trait MenusClientBackend {
     /// Reading does not select or take a trade or send a packet.
     ///
     /// `Ok(None)` means the menu is stale, foreign, closed, or not a merchant
-    /// menu. An open merchant menu whose offers have not arrived yet (or
-    /// which has none) still reads `Ok(Some(0))`, the fresh menu's hint, so
-    /// check the index against the offers before using it. Returns
+    /// menu. A fresh menu starts at 0; later reads return the raw hint even
+    /// when refreshed offers are empty or shrunk, so check the index against
+    /// the offers before using it. Returns
     /// [`LevelReadError::Unavailable`] when the phase or backend cannot
     /// supply the read.
     #[access(WorldOnly)]
