@@ -74,11 +74,8 @@ fn group_named<'a>(
     &mut groups[at]
 }
 
-/// One registered row as shell rows; a heading is the caller's group change, not a row. A text
-/// row wraps into a note row a line, as the old converter wrapped it: the shell ellipsizes a
-/// note, so one row would cut a paragraph off. `glyphs` is the connected controller's resolved
-/// family, as the game resolved it this frame (`OptionsUi::pad_glyphs`).
-fn added_shell_rows(
+/// One registered row as a shell row; a heading is the caller's group change, not a row.
+fn added_shell_row(
     page: usize,
     r: usize,
     row: added::Row,
@@ -87,25 +84,18 @@ fn added_shell_rows(
     glyphs: Glyphs,
 ) -> Vec<Row<ExtraRow>> {
     let id = ExtraRow::Added(page, r);
-    if let added::Row::Text { text, .. } = row {
-        let about = section.tooltip(r).map(label_text);
-        return crate::options_ui::wrap(&text, 64)
-            .into_iter()
-            .map(|line| {
-                let row = Row::new(id, line, Value::Note).live(false);
-                match &about {
-                    Some(about) => row.about(about.clone()),
-                    None => row,
-                }
-            })
-            .collect();
-    }
-    let row = match row {
+    let rows = match row {
         added::Row::Heading(_) => return Vec::new(),
-        added::Row::Note(text) => Row::new(id, text, Value::Note).live(false),
-        added::Row::Toggle { label, on } => Row::new(id, lang::get(label), Value::Switch(on)),
+        added::Row::Note(text) => vec![Row::new(id, text, Value::Note).live(false)],
+        added::Row::Toggle { label, on } => {
+            vec![Row::new(id, lang::get(label), Value::Switch(on))]
+        }
         added::Row::Cycle { label, value } => {
-            Row::new(id, lang::get(label), Value::Choice(label_text(value)))
+            vec![Row::new(
+                id,
+                lang::get(label),
+                Value::Choice(label_text(value)),
+            )]
         }
         added::Row::Slider { label, value, text } => {
             let value = Value::Slider {
@@ -113,18 +103,22 @@ fn added_shell_rows(
                 steps: None,
                 text: label_text(text),
             };
-            Row::new(id, lang::get(label), value)
+            vec![Row::new(id, lang::get(label), value)]
         }
         added::Row::Button { label, active, .. } => {
-            Row::new(id, lang::get(label), Value::Press).live(active)
+            vec![Row::new(id, lang::get(label), Value::Press).live(active)]
         }
+        added::Row::Text { text, .. } => crate::options_ui::wrap(&text, 64)
+            .into_iter()
+            .map(|line| Row::new(id, line, Value::Note).live(false))
+            .collect(),
         added::Row::Key { label, key } => {
             let key = crate::keybinds::display_name(&key).plain();
-            Row::new(
+            vec![Row::new(
                 id,
                 lang::get(label),
                 Value::Binding(Binding::key(crate::options_ui::pages::PAGE_KEY, key)),
-            )
+            )]
         }
         added::Row::PadBind { label, action } => {
             let shared = match s.controller.binding(action) {
@@ -145,17 +139,26 @@ fn added_shell_rows(
                 shared,
                 reset: Reset::None,
             };
-            Row::new(id, lang::get(label), Value::Binding(binding))
+            vec![Row::new(id, lang::get(label), Value::Binding(binding))]
         }
         added::Row::Read { label, value } => {
-            Row::new(id, lang::get(label), Value::Read(label_text(value)))
+            vec![Row::new(
+                id,
+                lang::get(label),
+                Value::Read(label_text(value)),
+            )]
         }
         _ => return Vec::new(),
     };
-    vec![match section.tooltip(r) {
-        Some(about) => row.about(label_text(about)),
-        None => row,
-    }]
+    match section.tooltip(r) {
+        Some(about) => {
+            let about = label_text(about);
+            rows.into_iter()
+                .map(|row| row.about(about.clone()))
+                .collect()
+        }
+        None => rows,
+    }
 }
 
 /// The sections' rows, in the groups their titles and headings name.
@@ -169,8 +172,9 @@ fn add_sections(groups: &mut Vec<Group<ExtraRow>>, s: &Settings, glyphs: Glyphs)
                 name = key;
                 continue;
             }
-            let rows = added_shell_rows(page, r, row, s, section, glyphs);
-            group_named(groups, name).rows.extend(rows);
+            group_named(groups, name)
+                .rows
+                .extend(added_shell_row(page, r, row, s, section, glyphs));
         }
     }
 }
@@ -235,8 +239,7 @@ fn zoom_rows(s: &Settings) -> Vec<Row<ExtraRow>> {
     rows
 }
 
-/// The page itself holds nothing: everything it shows is in the settings, bar the glyphs a
-/// section's pad binding is named with: the host sets them from the connected controller.
+/// The page itself holds only the glyphs its pad rows show: the rest is in the settings.
 #[derive(Default)]
 pub(crate) struct ExtrasScreen {
     pub(crate) glyphs: Glyphs,
@@ -333,7 +336,6 @@ impl Screen for ExtrasScreen {
 pub(crate) struct AddedScreen {
     /// Its index among the registered pages; the host sets it when the page opens.
     pub(crate) page: usize,
-    /// The glyphs a pad binding is named with: the host sets them from the connected controller.
     pub(crate) glyphs: Glyphs,
 }
 
@@ -372,8 +374,14 @@ impl Screen for AddedScreen {
                 name = key;
                 continue;
             }
-            let rows = added_shell_rows(self.page, r, row, s, page, self.glyphs);
-            group_named(&mut groups, name).rows.extend(rows);
+            group_named(&mut groups, name).rows.extend(added_shell_row(
+                self.page,
+                r,
+                row,
+                s,
+                page,
+                self.glyphs,
+            ));
         }
         groups.retain(|g| !g.rows.is_empty());
         vec![Sheet::new(
