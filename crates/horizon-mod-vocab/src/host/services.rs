@@ -194,6 +194,18 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The server dialog open now: title, body text, input keys, labels and
+    /// kinds, and button labels. Read-only, sends nothing; None when no
+    /// dialog is open. Dialogs can open during configuration, before a
+    /// logged-in world exists.
+    fn client_dialog_view(&self) -> Option<ClientDialogView> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_dialog_view",
+            "client_dialog_view",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The last multiplayer disconnect: the reason as shown to the player, the
     /// last server address, and a coarse kind (`UserQuit`, `Kicked`,
     /// `ServerClosed`, `NetworkError` or `Other`). Readable on the disconnected
