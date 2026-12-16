@@ -278,9 +278,11 @@ pub struct ClientFishingHook {
     /// A fish is biting (`FishingHook.catchingFish`): the server's DATA_BITING on a
     /// server, the local bite timer in a single-player world.
     pub biting: bool,
-    /// The bobber is in open water (`FishingHook.calculateOpenWater`): the condition
-    /// vanilla's `open_water` loot predicate tests. Always true before the bobber has
-    /// floated on water.
+    /// The bobber's block is in open water right now (`FishingHook.calculateOpenWater`,
+    /// computed live at read time): the condition vanilla's `open_water` loot predicate
+    /// tests, so it already answers during the lure wait, before any bite. Before the
+    /// bobber has floated on water it only reflects the surroundings at its block, so a
+    /// cast still in flight over land or high above water reads false.
     pub open_water: bool,
 }
 
