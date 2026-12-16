@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(dead_code)] // Firing call site lands in a follow-up PR.
 impl Game<'_> {
     /// A player clicked a recipe in the book of a mod menu whose layout is
     /// the mod's own, on the server. The game has already checked spectator,

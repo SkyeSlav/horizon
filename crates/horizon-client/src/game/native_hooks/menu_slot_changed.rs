@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(dead_code)] // Firing call site lands in a follow-up PR.
 impl Game<'_> {
     /// Non-result slots of an open mod menu changed, on the server. One batch
     /// per action in ascending slot order, carrying the viewing player, the
