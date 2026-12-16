@@ -737,7 +737,18 @@ impl Wire for crate::TicketController {
         out.put(&self.slot());
     }
     fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
-        Self::from_slot(input.take()?).ok_or(WireError::Invalid("unknown ticket controller"))
+        let slot = input.take::<u32>()?;
+        // The slot belongs to the host's controller table. A wasm guest carries the
+        // opaque token back; its separate table cannot validate a host slot.
+        // Host decoding remains the authoritative validation boundary.
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(Self { slot })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::from_slot(slot).ok_or(WireError::Invalid("unknown ticket controller"))
+        }
     }
 }
 
