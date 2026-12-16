@@ -2,6 +2,7 @@
 use super::*;
 use crate::*;
 use horizon_core::nbt::{Compound, JavaString};
+use std::collections::BTreeSet;
 
 pub(super) fn install_layout_resources() {
     let _ = crate::wire::install_resource_access(crate::wire::ResourceAccess {
