@@ -30,13 +30,16 @@ mod tests {
     struct Observer(Arc<State>);
     #[mod_api::__subscriptions]
     impl Hooks for Observer {
-        fn client_pick(&self, _: &mut dyn ClientHost, event: &mut ClientPickEvent<'_>) -> Flow {
+        fn client_pick(&self, host: &mut dyn ClientHost, event: &mut ClientPickEvent<'_>) -> Flow {
             self.0.seen.lock().unwrap().push(*event.block);
             match self.0.mode.load(Ordering::Relaxed) {
                 1 => Flow::Cancel,
                 2 => {
                     *event.block = Some(BlockPos::new(9, 64, 9));
-                    *event.stack = Some(ItemStack::new("minecraft:stick", 1));
+                    let stick = mod_api::Identifier::parse("minecraft:stick").unwrap();
+                    *event.stack = host
+                        .item_key(&stick)
+                        .and_then(|key| mod_api::ItemStack::new(key, 1));
                     Flow::Continue
                 }
                 _ => Flow::Continue,
@@ -56,7 +59,7 @@ mod tests {
         with_mods(mods, || {
             crate::game::native_entity_refs::tests::with_game(|game| {
                 game.options.execution_role = ExecutionRole::Client;
-                let mut run = |game: &mut Game<'_>| {
+                let run = |game: &mut Game<'_>| {
                     let mut block = Some(BlockPos::new(1, 64, 2));
                     let mut entity = None;
                     let mut stack = None;
