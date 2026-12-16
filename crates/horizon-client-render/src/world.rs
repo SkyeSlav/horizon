@@ -876,20 +876,32 @@ impl World {
     pub fn set(&mut self, x: i32, y: i32, z: i32, state: BlockStateId) -> crate::Result<()> {
         self.set_with_notification(x, y, z, state, true)
     }
-    /// Marks the sections a block at (`x`, `y`, `z`) can reach for remeshing, as a write
-    /// there would, without changing its state: a block entity whose data changed
-    /// (`BlockAndTintGetter::model_data`) redraws its section and the neighbours across a
-    /// face. Nothing outside the resident chunks or the world's height is marked.
+    /// Marks every resident section that could read a changed block entity at (`x`, `y`, `z`)
+    /// for remeshing. A mesh job snapshots the model data of the 3x3 columns around its own
+    /// column at all heights, so every resident section of those columns remeshes. Nothing
+    /// outside the resident columns or the world's height is marked.
     pub fn mark_block_dirty(&mut self, x: i32, y: i32, z: i32) {
         let (x, z) = self.stored_column(x, z);
         let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
             return;
         };
-        let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
         if chunk.section_index(y).is_none() {
             return;
         }
-        self.mark_sections_dirty(x, y, z, min_y, sections);
+        let record_immediate = self.player_edit_depth > 0;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let (cx, cz) = ((x >> 4) + dx, (z >> 4) + dz);
+                let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
+                    continue;
+                };
+                let mask = SectionMask::below(chunk.sections.len());
+                self.dirty_sections.insert_column_mask((cx, cz), mask);
+                if record_immediate {
+                    self.immediate_sections.insert_column_mask((cx, cz), mask);
+                }
+            }
+        }
     }
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
         // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
@@ -1753,6 +1765,26 @@ mod tests {
                 assert_eq!(world.dirty_sections.len(), 8);
             }
         }
+    }
+
+    #[test]
+    fn a_block_entity_change_marks_every_resident_section_of_the_3x3_columns() {
+        let mut world = World::new(BlockStateId(0), 0);
+        for column in [(0, 0), (1, 0), (0, 1), (-1, -1)] {
+            world
+                .chunks
+                .insert(column, Arc::new(Chunk::empty(column.0, column.1)));
+        }
+        world.mark_block_dirty(8, 70, 8);
+        assert_eq!(world.dirty_sections.len(), 4 * SECTIONS);
+        assert!(world.dirty_sections.contains(&(1, 0, 0)));
+        assert!(world.dirty_sections.contains(&(0, SECTIONS as i32 - 1, 1)));
+        assert!(world.dirty_sections.column(1, 1).is_empty());
+        world.dirty_sections.clear();
+        world.mark_block_dirty(8, MIN_Y - 1, 8);
+        assert!(world.dirty_sections.is_empty());
+        world.mark_block_dirty(40, 70, 40);
+        assert!(world.dirty_sections.is_empty());
     }
 
     /// `ChunkAccess.getNoiseBiome` clamps the cell to the level. An End chunk read back from a
