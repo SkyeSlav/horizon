@@ -13,6 +13,7 @@ use mod_api::{NativeTitleResult, TitleRequest};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PendingTitleRequest {
     Title(TitleRequest),
+    ConnectFromDisconnected(String),
     OptionsPage(Page),
 }
 
@@ -49,8 +50,22 @@ fn queue(
             return NativeTitleResult::InvalidRequest;
         }
     }
-    *pending = Some(PendingTitleRequest::Title(request));
+    *pending = Some(match request {
+        TitleRequest::Connect(address) if title != TitleState::Main && disconnected => {
+            PendingTitleRequest::ConnectFromDisconnected(address)
+        }
+        other => PendingTitleRequest::Title(other),
+    });
     NativeTitleResult::Queued
+}
+
+fn here(request: &PendingTitleRequest, main: bool, on_title: bool, disconnected: bool) -> bool {
+    match request {
+        PendingTitleRequest::Title(TitleRequest::MainPage) => on_title,
+        PendingTitleRequest::ConnectFromDisconnected(_) => disconnected,
+        PendingTitleRequest::Title(TitleRequest::Connect(_)) => main,
+        _ => main,
+    }
 }
 
 impl Game<'_> {
@@ -108,15 +123,15 @@ impl Game<'_> {
     }
 
     /// Whether `request` may still run where the title is: `MainPage` from any title screen,
-    /// `Connect` from the main page or the disconnected screen, the rest on the main page.
+    /// `ConnectFromDisconnected` only on the disconnected screen, `Connect` from the main page,
+    /// the rest on the main page.
     fn title_request_here(&self, request: &PendingTitleRequest) -> bool {
-        match request {
-            PendingTitleRequest::Title(TitleRequest::MainPage) => self.on_title_screen(),
-            PendingTitleRequest::Title(TitleRequest::Connect(_)) => {
-                self.title_state() == TitleState::Main || self.on_disconnected_screen()
-            }
-            _ => self.title_state() == TitleState::Main,
-        }
+        here(
+            request,
+            self.title_state() == TitleState::Main,
+            self.on_title_screen(),
+            self.on_disconnected_screen(),
+        )
     }
 
     /// After each window event: a queued request whose page has closed is dropped, so leaving the main page and
@@ -150,6 +165,9 @@ impl Game<'_> {
                 return Ok(());
             }
             PendingTitleRequest::Title(request) => request,
+            PendingTitleRequest::ConnectFromDisconnected(address) => {
+                TitleRequest::Connect(address)
+            }
         };
         let Some(title) = self.title.as_mut() else {
             return Ok(());
@@ -301,6 +319,19 @@ mod tests {
     }
 
     #[test]
+    fn here_tracks_the_screen_a_request_was_queued_from() {
+        let from_disconnected = PendingTitleRequest::ConnectFromDisconnected(
+            "play.example.net:25565".to_owned(),
+        );
+        assert!(!here(&from_disconnected, true, false, false));
+        assert!(here(&from_disconnected, false, false, true));
+        let from_main =
+            PendingTitleRequest::Title(TitleRequest::Connect("play.example.net".to_owned()));
+        assert!(here(&from_main, true, false, false));
+        assert!(!here(&from_main, false, false, true));
+    }
+
+    #[test]
     fn only_the_main_page_queues_and_only_a_granted_mod_joins() {
         let mut pending = None;
         let ask =
@@ -431,7 +462,9 @@ mod tests {
         );
         assert_eq!(
             pending,
-            Some(PendingTitleRequest::Title(join("play.example.net:25565")))
+            Some(PendingTitleRequest::ConnectFromDisconnected(
+                "play.example.net:25565".to_owned()
+            ))
         );
         // A world entry waiting for its resources keeps the queue shut.
         assert_eq!(

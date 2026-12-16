@@ -34,30 +34,71 @@ pub struct LastDisconnect {
 }
 
 /// Classify a disconnect from its reason, translation key, and origin. Keys
-/// decide when known, as in `reconnect::allowed`; the text scan is the
-/// fallback for literal server reasons.
+/// decide when known; the key and text lists mirror `reconnect::allowed`.
 fn classify(reason: &str, key: Option<&str>, from_server: bool) -> DisconnectKind {
-    const KICKED_KEYS: [&str; 5] = [
-        "multiplayer.disconnect.kicked",
+    const KICKED_KEYS: [&str; 17] = [
         "multiplayer.disconnect.banned",
         "multiplayer.disconnect.ip_banned",
+        "multiplayer.disconnect.kicked",
         "multiplayer.disconnect.not_whitelisted",
+        "multiplayer.disconnect.incompatible",
+        "multiplayer.disconnect.outdated_client",
+        "multiplayer.disconnect.outdated_server",
+        "multiplayer.disconnect.duplicate_login",
+        "multiplayer.disconnect.unverified_username",
+        "disconnect.loginFailedInfo.invalidSession",
+        "disconnect.loginFailedInfo.insufficientPrivileges",
         "disconnect.loginFailedInfo.userBanned",
+        "horizon.multiplayer.not_signed_in",
+        "horizon.multiplayer.invalid_address",
+        "horizon.multiplayer.incoming_too_large",
+        "horizon.multiplayer.peer_state_too_large",
+        crate::build_mismatch::KEY,
     ];
-    if key.is_some_and(|k| KICKED_KEYS.iter().any(|base| k.starts_with(base))) {
+    const RETRY_KEYS: [&str; 6] = [
+        "multiplayer.disconnect.server_shutdown",
+        "multiplayer.disconnect.server_full",
+        "multiplayer.disconnect.slow_login",
+        "multiplayer.disconnect.authservers_down",
+        "disconnect.loginFailedInfo.serversUnavailable",
+        "disconnect.timeout",
+    ];
+    if key.is_some_and(|k| {
+        k == "disconnect.loginFailedInfo" || KICKED_KEYS.iter().any(|base| k.starts_with(base))
+    }) {
         return DisconnectKind::Kicked;
     }
-    if key.is_some_and(|k| k.starts_with("multiplayer.disconnect.server_shutdown")) {
+    if key.is_some_and(|k| RETRY_KEYS.iter().any(|base| k.starts_with(base))) {
         return DisconnectKind::ServerClosed;
     }
     let r = reason.to_lowercase();
-    if ["kick", "banned", "white-list", "whitelist"]
-        .iter()
-        .any(|w| r.contains(w))
-    {
+    const REFUSAL_WORDS: [&str; 13] = [
+        "ban",
+        "kick",
+        "white-list",
+        "whitelist",
+        "incompatible",
+        "outdated",
+        "another location",
+        "online mode",
+        "invalid server address",
+        "invalid session",
+        "multiplayer is disabled",
+        "failed to verify username",
+        "microsoft account",
+    ];
+    if REFUSAL_WORDS.iter().any(|w| r.contains(w)) {
         return DisconnectKind::Kicked;
     }
-    if r.contains("server closed") || r.contains("restart") {
+    const RETRY_WORDS: [&str; 6] = [
+        "server closed",
+        "timed out",
+        "the server is full",
+        "took too long to log in",
+        "authentication servers",
+        "restart",
+    ];
+    if RETRY_WORDS.iter().any(|w| r.contains(w)) {
         return DisconnectKind::ServerClosed;
     }
     if !from_server {
@@ -210,6 +251,34 @@ mod tests {
         assert_eq!(
             last.last_disconnect().map(|d| d.kind),
             Some(DisconnectKind::NetworkError)
+        );
+    }
+
+    #[test]
+    fn classify_mirrors_reconnect_allowed_lists() {
+        assert_eq!(
+            classify(
+                "Server restarting soon",
+                Some("disconnect.loginFailedInfo.invalidSession"),
+                true
+            ),
+            DisconnectKind::Kicked
+        );
+        assert_eq!(
+            classify("You are banned. Server restarting soon", None, true),
+            DisconnectKind::Kicked
+        );
+        assert_eq!(
+            classify(
+                "Authentication servers are down",
+                Some("disconnect.loginFailedInfo.serversUnavailable"),
+                true
+            ),
+            DisconnectKind::ServerClosed
+        );
+        assert_eq!(
+            classify("Invalid session", None, true),
+            DisconnectKind::Kicked
         );
     }
 }
