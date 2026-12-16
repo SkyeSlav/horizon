@@ -646,6 +646,8 @@ impl Game<'_> {
                 self.recipe_tables.tables = None;
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
+                // A held update coalesces into the fire below, once not twice.
+                self.recipe_tables.changed_pending = false;
                 self.recipes_received_now();
                 self.recipe_book_changed_now();
             }
@@ -690,6 +692,8 @@ impl Game<'_> {
                 self.recipe_tables.tables = None;
                 self.forget_book();
                 self.recipe_tables.received = Some(types);
+                // A held update coalesces into the fire below, once not twice.
+                self.recipe_tables.changed_pending = false;
                 self.recipes_received_now();
                 self.recipe_book_changed_now();
             }
@@ -799,6 +803,52 @@ mod tests {
             assert!(game.synced_recipes().is_some());
             assert_eq!(ids.map(|id| book_ids(game, id)), own);
             assert_eq!(book_ids(game, "zzz:sticks_from_logs").len(), 1);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn synced_install_coalesces_a_held_recipe_book_change() {
+        use mod_api::{ClientHost, Hooks, ModEntry, RecipeBookChangedEvent};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct Listener(Arc<AtomicUsize>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Listener {
+            fn recipe_book_changed(&self, _: &mut dyn ClientHost, _: &mut RecipeBookChangedEvent) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "listener",
+            Box::new(Listener(delivered.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::new(0.5, 100.0, 0.5),
+                    )
+                    .unwrap(),
+                );
+                game.recipe_tables.changed_pending = true;
+                let types = ["minecraft:crafting".to_owned()];
+                let sources = horizon_items::recipe_sources::sources(
+                    &game.options.resources,
+                    &horizon_world::loot::PackOverlay::NONE,
+                )
+                .unwrap();
+                for part in horizon_client::lan::recipes::encode_content(&types, &sources, false) {
+                    game.remote_recipe_content(&part);
+                }
+                assert!(game.synced_recipes().is_some());
+                assert_eq!(delivered.load(Ordering::Relaxed), 1);
+            });
         });
     }
 

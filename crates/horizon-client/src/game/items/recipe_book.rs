@@ -518,6 +518,9 @@ impl Game<'_> {
         }
         ui.client_known = Some(known.clone());
         ui.client_version += 1;
+        // Local changes reach mods where the client book catches up, once per
+        // sync that changed it.
+        self.recipe_book_changed_now();
     }
     /// Every entry of the book, in its order (`native_recipes`).
     pub(super) fn recipe_book_entries(&mut self) -> Vec<Entry> {
@@ -2592,6 +2595,59 @@ mod tests {
                 assert_eq!(game.recipe_ui.client.displays().len(), 2);
                 assert_eq!(delivered.load(Ordering::Relaxed), 3);
                 assert_eq!(game.recipe_ui.client_version, version_before + 3);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn local_recipe_book_sync_fires_once_per_change() {
+        use crate::game::Screen;
+        use mod_api::{ClientHost, Hooks, ModEntry, RecipeBookChangedEvent};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct Listener(Arc<AtomicUsize>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Listener {
+            fn recipe_book_changed(&self, _: &mut dyn ClientHost, _: &mut RecipeBookChangedEvent) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "listener",
+            Box::new(Listener(delivered.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                game.screen = Screen::Inventory;
+                game.container = None;
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::new(0.5, 100.0, 0.5),
+                    )
+                    .unwrap(),
+                );
+                game.level.recipe_book.recipes.remove("minecraft:stick");
+                let (_, initial) = game.recipe_book_displays();
+                assert_eq!(delivered.load(Ordering::Relaxed), 1);
+                game.level
+                    .recipe_book
+                    .recipes
+                    .insert("minecraft:stick".to_owned());
+                let (_, displays) = game.recipe_book_displays();
+                assert_eq!(delivered.load(Ordering::Relaxed), 2);
+                assert!(displays.len() > initial.len());
+                game.recipe_book_displays();
+                assert_eq!(delivered.load(Ordering::Relaxed), 2);
+                game.level.recipe_book.recipes.remove("minecraft:stick");
+                let (_, displays) = game.recipe_book_displays();
+                assert_eq!(delivered.load(Ordering::Relaxed), 3);
+                assert_eq!(displays.len(), initial.len());
             });
         });
     }
