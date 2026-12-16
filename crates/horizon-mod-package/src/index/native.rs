@@ -180,6 +180,7 @@ pub fn changes_game(
             world_control: _,
             level_reset: _,
             http: _,
+            microphone: _,
             udp_socket: _,
         } = native;
         for (empty, table) in [
