@@ -194,6 +194,18 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The lectern block entity this client tracks at `pos`: its book and
+    /// current page, read without opening the lectern screen. What this
+    /// client has been sent; None outside a logged-in client world or when
+    /// no lectern is tracked there. Sends nothing.
+    fn client_lectern(&self, pos: BlockPos) -> Option<ClientLectern> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_lectern",
+            "client_lectern",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// Existing local frame counters; None outside a logged-in client world.
     /// This read collects no history and sends nothing anywhere.
     fn client_frame_stats(&self) -> Option<ClientFrameStats> {
