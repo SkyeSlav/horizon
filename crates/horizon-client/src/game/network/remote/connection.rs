@@ -894,6 +894,7 @@ impl Game<'_> {
         self.music.stop_playing(None, &mut self.audio);
         self.audio.stop_all();
         self.audio.unplace_mod_audio_streams();
+        self.close_udp_sockets();
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
