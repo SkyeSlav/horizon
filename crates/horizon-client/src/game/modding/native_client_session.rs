@@ -75,14 +75,15 @@ impl Game<'_> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
-    /// The local player's fishing hook: its position and whether a fish is biting. None
-    /// when no hook is out or outside a logged-in client world.
+    /// The local player's fishing hook: its position, whether a fish is biting, and whether
+    /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
         self.native_session()?;
-        let (position, biting) = self.local_fishing_hook()?;
+        let (position, biting, open_water) = self.local_fishing_hook()?;
         Some(mod_api::ClientFishingHook::new(
             mod_api::Vec3::new(position.x, position.y, position.z),
             biting,
+            open_water,
         ))
     }
 
@@ -874,6 +875,7 @@ pub(super) mod tests {
             let hook = game.client_session().client_fishing_hook().unwrap();
             assert_eq!(hook.position, mod_api::Vec3::new(4.0, 5.0, 6.0));
             assert!(!hook.biting, "no bite yet");
+            assert!(hook.open_water, "open until the bobber floats enclosed");
 
             // DATA_BITING from the server.
             game.handle_packet(C::SetEntityData(play::SetEntityData {

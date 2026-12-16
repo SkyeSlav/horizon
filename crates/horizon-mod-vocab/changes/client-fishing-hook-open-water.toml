@@ -1,0 +1,3 @@
+ids = ["type:ClientFishingHook"]
+why = "Adds open_water to the client fishing hook read, so a mod can warn when the bobber lands in non-open water without guessing from the surroundings."
+migrate = "Additive. ClientFishingHook gains an open_water bool; existing position and biting reads are unchanged."

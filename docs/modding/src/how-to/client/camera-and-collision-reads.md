@@ -212,9 +212,10 @@ These read the local player as the client sees it. None of them sends packets.
   order the server added them: `Vec<ClientBossBarEntry>` with each bar's `name` and `progress`
   (0 to 1, as drawn). It is `None` outside a world.
 - `ClientHost::client_session().client_fishing_hook()` is the local player's fishing hook:
-  `ClientFishingHook { position, biting }`. `position` is the bobber's position as the client
-  tracks it; `biting` is true while a fish is biting. It is `None` outside a world or when
-  no hook is out.
+  `ClientFishingHook { position, biting, open_water }`. `position` is the bobber's position as
+  the client tracks it; `biting` is true while a fish is biting; `open_water` is the
+  `FishingHook.calculateOpenWater` condition vanilla's loot predicate tests. It is `None`
+  outside a world or when no hook is out.
 - `ClientHost::local_item_use()` is the item in use: `ItemUse { hand, ticks_used, ticks_remaining }`
   (`isUsingItem`, `getUsedItemHand`, `getTicksUsingItem`, `getUseItemRemainingTicks`).
   `ticks_used + ticks_remaining` is the use duration. It is `None` when no item is in use or no world

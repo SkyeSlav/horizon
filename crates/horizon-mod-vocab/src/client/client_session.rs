@@ -268,7 +268,7 @@ impl ClientBossBarEntry {
 }
 
 /// The local player's fishing hook, read with `ClientSession::client_fishing_hook`:
-/// its position and whether a fish is biting.
+/// its position, whether a fish is biting, and whether it floats in open water.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -278,11 +278,19 @@ pub struct ClientFishingHook {
     /// A fish is biting (`FishingHook.catchingFish`): the server's DATA_BITING on a
     /// server, the local bite timer in a single-player world.
     pub biting: bool,
+    /// The bobber is in open water (`FishingHook.calculateOpenWater`): the condition
+    /// vanilla's `open_water` loot predicate tests. Always true before the bobber has
+    /// floated on water.
+    pub open_water: bool,
 }
 
 impl ClientFishingHook {
     /// A fishing hook from its parts.
-    pub fn new(position: Vec3, biting: bool) -> Self {
-        Self { position, biting }
+    pub fn new(position: Vec3, biting: bool, open_water: bool) -> Self {
+        Self {
+            position,
+            biting,
+            open_water,
+        }
     }
 }
