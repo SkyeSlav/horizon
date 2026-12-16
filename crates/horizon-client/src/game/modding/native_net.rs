@@ -101,7 +101,7 @@ impl Game<'_> {
             return Err(UdpRefusal::TooManySockets);
         }
         let socket: UdpSocketRef = StdUdpSocket::bind()?;
-        sockets.push((owner, Arc::downgrade(&socket)));
+        sockets.push((owner.to_owned(), Arc::downgrade(&socket)));
         Ok(socket)
     }
 

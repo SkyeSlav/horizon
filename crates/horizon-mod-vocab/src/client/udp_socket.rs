@@ -112,6 +112,8 @@ impl std::fmt::Debug for dyn UdpDatagramSocket {
 }
 
 /// The standard-library socket behind [`UdpSocketRef`]: an ephemeral non-blocking bind.
+// no wire: host-side socket implementation behind the handler slot, never a guest value.
+#[non_exhaustive]
 pub struct StdUdpSocket {
     sockets: Mutex<Vec<UdpSocket>>,
     local: SocketAddr,
@@ -123,23 +125,21 @@ impl StdUdpSocket {
     pub fn bind() -> Result<Arc<Self>, UdpRefusal> {
         let mut sockets = Vec::new();
         let mut local = None;
-        if let Ok(socket) = UdpSocket::bind(("0.0.0.0", 0)) {
-            if socket.set_nonblocking(true).is_ok() {
-                if let Ok(addr) = socket.local_addr() {
-                    local = Some(addr);
-                    sockets.push(socket);
-                }
-            }
+        if let Ok(socket) = UdpSocket::bind(("0.0.0.0", 0))
+            && socket.set_nonblocking(true).is_ok()
+            && let Ok(addr) = socket.local_addr()
+        {
+            local = Some(addr);
+            sockets.push(socket);
         }
-        if let Ok(socket) = UdpSocket::bind(("[::]", 0)) {
-            if socket.set_nonblocking(true).is_ok() {
-                if let Ok(addr) = socket.local_addr() {
-                    if local.is_none() {
-                        local = Some(addr);
-                    }
-                    sockets.push(socket);
-                }
+        if let Ok(socket) = UdpSocket::bind(("[::]", 0))
+            && socket.set_nonblocking(true).is_ok()
+            && let Ok(addr) = socket.local_addr()
+        {
+            if local.is_none() {
+                local = Some(addr);
             }
+            sockets.push(socket);
         }
         let local = local.ok_or(UdpRefusal::BindFailed)?;
         Ok(Arc::new(Self {
