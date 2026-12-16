@@ -23,9 +23,6 @@ impl Game<'_> {
         }
     }
 
-    /// ServerPlayer.startSleepInBed: in reach, not obstructed, night or thunder,
-    /// and (outside creative) no monsters within 8 blocks of the head; the bed
-    /// becomes the respawn point either way.
     pub(super) fn tick_sleep(&mut self) {
         self.sleep_timer = tick_sleep_timer(self.sleep_timer, self.sleeping.is_some());
         if let Some(head) = self.sleeping {
