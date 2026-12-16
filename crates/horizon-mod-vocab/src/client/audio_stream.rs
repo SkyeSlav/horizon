@@ -336,9 +336,10 @@ impl AccessRefusal for CaptureRefusal {
 /// The game's side of an open microphone capture stream. Frames arrive only
 /// while the stream is open and permission stays granted; revocation closes it.
 pub trait MicrophoneSource: Send + Sync + 'static {
-    /// Poll up to `out.len()` mono signed 16-bit PCM samples at the spec rate.
-    /// Returns samples written; `0` when none are ready or the stream closed.
-    fn poll(&self, out: &mut [i16]) -> u32;
+    /// Poll up to `max` mono signed 16-bit PCM samples at the spec rate.
+    /// Empty when none are ready or the stream closed. The samples return by
+    /// value so the same call crosses the wire boundary for wasm mods.
+    fn poll(&self, max: u32) -> Vec<i16>;
     /// Whether capture is still running.
     fn running(&self) -> bool;
     /// Permanently stop capture and release the device.
@@ -378,19 +379,17 @@ impl SyntheticMicrophone {
 }
 
 impl MicrophoneSource for SyntheticMicrophone {
-    fn poll(&self, out: &mut [i16]) -> u32 {
+    fn poll(&self, max: u32) -> Vec<i16> {
         if !self.running() {
-            return 0;
+            return Vec::new();
         }
         let mut queue = self.samples.lock().unwrap();
-        let n = out.len().min(queue.len());
-        for slot in &mut out[..n] {
-            *slot = queue.pop_front().unwrap();
-        }
+        let n = (max as usize).min(queue.len());
+        let samples: Vec<i16> = queue.drain(..n).collect();
         if queue.is_empty() {
             self.stop();
         }
-        n as u32
+        samples
     }
     fn running(&self) -> bool {
         self.running.load(std::sync::atomic::Ordering::SeqCst)
@@ -408,12 +407,10 @@ mod capture_tests {
     #[test]
     fn synthetic_frames_flow_then_stop_on_close() {
         let mic = SyntheticMicrophone::new(vec![1, 2, 3, 4]);
-        let mut out = [0i16; 3];
-        assert_eq!(mic.poll(&mut out), 3);
-        assert_eq!(out, [1, 2, 3]);
+        assert_eq!(mic.poll(3), [1, 2, 3]);
         assert!(mic.running());
         mic.stop();
-        assert_eq!(mic.poll(&mut out), 0);
+        assert_eq!(mic.poll(3), Vec::<i16>::new());
         assert!(!mic.running());
     }
 

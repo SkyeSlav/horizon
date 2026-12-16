@@ -398,10 +398,10 @@ impl Game<'_> {
             .open_mod_audio_stream(owner, spec, initial_entity_pos)
     }
     /// For a client mod: microphone permission state. No platform capture backend
-    /// yet, so this reads NotAsked and capture refuses until the Android
-    /// RECORD_AUDIO flow and desktop device capture land.
+    /// yet, so this reads Denied, matching the request result, and capture
+    /// refuses until the Android RECORD_AUDIO flow and desktop device capture land.
     pub(super) fn microphone_permission(&self) -> mod_api::MicrophonePermission {
-        mod_api::MicrophonePermission::NotAsked
+        mod_api::MicrophonePermission::Denied
     }
     /// For a client mod: request microphone permission. Refused as Denied until
     /// the platform permission flow lands; never prompts silently.
@@ -417,7 +417,7 @@ impl Game<'_> {
         spec.validate()
             .map_err(mod_api::CaptureRefusal::InvalidSpec)?;
         Err(mod_api::CaptureRefusal::PermissionDenied(
-            mod_api::MicrophonePermission::NotAsked,
+            mod_api::MicrophonePermission::Denied,
         ))
     }
     /// For a client mod: the output device the options ask for (`Options.soundDevice`), empty

@@ -139,6 +139,24 @@ fn audio_stream_round_trips_and_refuses_wrong_phase_by_name() {
         drop(handle);
     }
 
+    // The microphone handle crosses the same boundary: open returns a held
+    // source whose poll returns the synthetic samples by value.
+    {
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        assert_eq!(
+            guest::Guest.microphone_permission(),
+            MicrophonePermission::Granted
+        );
+        let mic = guest::Guest
+            .open_microphone_capture(&CaptureSpec::new(48_000))
+            .unwrap();
+        assert!(mic.running());
+        assert_eq!(mic.poll(3), [7, 8, 9]);
+        mic.stop();
+        assert!(!mic.running());
+        assert_eq!(mic.poll(3), Vec::<i16>::new());
+    }
+
     let calls = calls.lock().unwrap().clone();
     assert_eq!(
         calls,
