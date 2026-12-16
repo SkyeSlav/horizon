@@ -8117,6 +8117,10 @@ impl Game<'_> {
                 if m.extra.tame && m.extra.owner == Some(acting) && !(is_food && takes_food(m)) =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
@@ -8131,6 +8135,10 @@ impl Game<'_> {
                     && !parrot_poisonous =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
