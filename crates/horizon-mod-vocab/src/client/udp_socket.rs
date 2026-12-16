@@ -80,6 +80,14 @@ pub enum UdpSendError {
     Closed,
     /// The operating system refused the send.
     Failed,
+    /// The send could not run (a wasm mod's call that is stopped, busy or out of scope).
+    Unavailable,
+}
+
+impl From<(crate::Identifier, String)> for UdpSendError {
+    fn from(_: (crate::Identifier, String)) -> Self {
+        Self::Unavailable
+    }
 }
 
 /// The game's side of an open client UDP socket. Mods interact with it through
@@ -115,4 +123,3 @@ impl std::fmt::Debug for dyn UdpDatagramSocket {
             .finish()
     }
 }
-
