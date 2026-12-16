@@ -26,6 +26,9 @@ mod mods_list_keyboard_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 #[path = "pad_menu/tab_drop_tests.rs"]
 mod tab_drop_tests;
+#[cfg(test)]
+#[path = "pad_menu/slot_target_tests.rs"]
+mod slot_target_tests;
 
 use super::event_loop::EventLoopCtl;
 use super::{Game, Screen, books::BookScreen, editor_overlay::EditorOverlay, key_focus};
