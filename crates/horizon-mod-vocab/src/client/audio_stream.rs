@@ -347,6 +347,7 @@ pub trait MicrophoneSource: Send + Sync + 'static {
 crate::wire::wire_handlers::handler!(dyn MicrophoneSource, "MicrophoneSource");
 
 /// A held handle to an open microphone capture stream.
+// no wire: the alias uses the handler's held Arc slot, not a separate value codec.
 pub type MicrophoneRef = Arc<dyn MicrophoneSource>;
 
 impl std::fmt::Debug for dyn MicrophoneSource {
@@ -359,6 +360,8 @@ impl std::fmt::Debug for dyn MicrophoneSource {
 
 /// Synthetic capture source: deterministic samples for tests and host bring-up,
 /// standing in for a device until the platform capture backend lands.
+// no wire: a host-side source behind MicrophoneRef, never a value on the wire.
+#[non_exhaustive]
 pub struct SyntheticMicrophone {
     samples: std::sync::Mutex<std::collections::VecDeque<i16>>,
     running: std::sync::atomic::AtomicBool,
