@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::{ClientHost, ItemKey, ItemStack, ModelPart, PartPose};
+use crate::{ClientHost, ItemKey, ItemStack, ModelPart};
 
 /// The equipment asset's material list used for this piece.
 // no wire: selects a material list during a local client draw.
@@ -22,6 +22,7 @@ pub enum EquipmentLayerType {
 /// A model baked from a registered [`ModelPart`] tree on this resource load.
 /// Stale references select the vanilla model without disabling the provider.
 // no wire: indexes this client's resource-load model table.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ArmorModelRef {
     generation: u64,
@@ -53,6 +54,7 @@ impl ArmorModelRef {
 /// An atlas sprite bound during this resource load, or [`Self::DEFAULT`] for
 /// the original texture. Stale references select the default.
 // no wire: indexes this client's resource-load texture table.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ArmorTextureRef {
     generation: u64,
@@ -207,6 +209,7 @@ pub trait ClientItemExtensionsRegistrar {
 /// draw reads. Rebuilt on every load; nothing carries over.
 // no wire: process-local registration table; providers are invoked through
 // host dispatch, not serialized.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct ClientItemExtensionRegistry {
     generation: u64,
     // Tombstoned on rollback (`None`) so references issued to a discarded
@@ -372,6 +375,7 @@ impl ClientItemExtensionsRegistrar for ClientItemExtensionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PartPose;
 
     struct Provider;
     impl ClientItemExtensions for Provider {}
