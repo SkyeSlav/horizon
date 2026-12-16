@@ -173,7 +173,11 @@ of stock has its uses at its maximum, so `offer.out_of_stock()` is true, and
 means the handle is no longer current, isn't the local player's, or isn't a merchant menu; an
 open merchant menu reads `Ok(Some(vec![]))` until its offers arrive; `Err(LevelReadError::Unavailable)`
 means the copy couldn't be read. Reading selects nothing, buys nothing and sends nothing; the
-server still decides every trade. The villager's own profession and level are on its
+server still decides every trade. `menu.merchant_selected_trade(host)` reads which of those
+offers the player has selected, as an index into the same list, with the same `Ok(None)` for a
+stale, foreign or non-merchant menu; a merchant menu whose offers have not arrived yet still
+reads `Ok(Some(0))`, so check the index against the offers before using it. The villager's own
+profession and level are on its
 `MerchantRef` ([Villager professions](../../how-to/entities/villager-professions.md#reading-a-villager-on-the-client)).
 
 Mutable client hooks can submit a vanilla click with
