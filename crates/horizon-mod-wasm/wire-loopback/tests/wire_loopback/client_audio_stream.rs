@@ -1,8 +1,9 @@
 use super::*;
 use mod_api::prelude::*;
 use mod_api::{
-    AudioRefusal, AudioStreamRef, AudioStreamSource, AudioStreamState, SoundSource,
-    StreamPlacement, StreamSpec,
+    AudioRefusal, AudioStreamRef, AudioStreamSource, AudioStreamState, CaptureRefusal, CaptureSpec,
+    MicrophonePermission, MicrophoneRef, SoundSource, StreamPlacement, StreamSpec,
+    SyntheticMicrophone,
 };
 use std::sync::Mutex;
 
@@ -80,6 +81,16 @@ impl AudioClientHost for Client {
             stopped: Mutex::new(false),
             channels: spec.channels,
         }))
+    }
+    fn microphone_permission(&self) -> MicrophonePermission {
+        MicrophonePermission::Granted
+    }
+    fn request_microphone_permission(&self) -> MicrophonePermission {
+        MicrophonePermission::Granted
+    }
+    fn open_microphone_capture(&self, spec: &CaptureSpec) -> Result<MicrophoneRef, CaptureRefusal> {
+        spec.validate().map_err(CaptureRefusal::InvalidSpec)?;
+        Ok(Arc::new(SyntheticMicrophone::new(vec![7, 8, 9])))
     }
 }
 
