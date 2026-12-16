@@ -299,9 +299,9 @@ pub enum ClientDisconnectKind {
     UserQuit,
     /// The server removed the player: a kick, a ban, or a whitelist refusal.
     Kicked,
-    /// The server closed or is restarting.
+    /// The server closed, is restarting, or the attempt timed out: retryable.
     ServerClosed,
-    /// The connection itself failed: a timeout, a reset, or a protocol error.
+    /// The connection itself failed: a reset or a protocol error.
     NetworkError,
     /// Anything else, including a server reason this client does not classify.
     Other,
