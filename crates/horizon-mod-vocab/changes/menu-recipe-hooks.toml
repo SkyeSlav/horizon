@@ -1,0 +1,3 @@
+ids = ["hook:menu_slot_changed", "method:Hooks::menu_slot_changed", "hook:recipe_book_place", "method:Hooks::recipe_book_place", "hook:recipe_book_ghost", "method:Hooks::recipe_book_ghost", "hook:menu_button_valid", "method:Hooks::menu_button_valid"]
+why = "Adds menu and recipe-book hooks for mod menus: menu_slot_changed batch reports with result-slot writes, recipe_book_place and recipe_book_ghost for mod-owned recipe book layouts, and menu_button_valid gating menu_button ids before the press runs."
+migrate = "Additive. Implement the hooks your menu needs; menu_button_valid owners choose their own button ids, there is no shared numeric range."
