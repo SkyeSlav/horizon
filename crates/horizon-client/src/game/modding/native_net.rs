@@ -1,8 +1,9 @@
 //! Private custom-book connection state and client network services.
 use super::Game;
+use super::native_udp_socket::StdUdpSocket;
 use mod_api::{
-    MAX_UDP_SOCKETS_PER_MOD, SendPacketError, ServerboundPlayPacket, StdUdpSocket,
-    UdpDatagramSocket, UdpRefusal, UdpSocketRef,
+    MAX_UDP_SOCKETS_PER_MOD, SendPacketError, ServerboundPlayPacket, UdpDatagramSocket,
+    UdpRefusal, UdpSocketRef,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
