@@ -57,11 +57,12 @@ fn reachable(name: &str, rects: &[Rect]) {
     seen[0] = true;
     while let Some(i) = queue.pop_front() {
         for &button in &buttons {
-            if let Some(next) = gamepad::focus_step(centers[i], button, &centers) {
-                if next < seen.len() && !seen[next] {
-                    seen[next] = true;
-                    queue.push_back(next);
-                }
+            if let Some(next) = gamepad::focus_step(centers[i], button, &centers)
+                && next < seen.len()
+                && !seen[next]
+            {
+                seen[next] = true;
+                queue.push_back(next);
             }
         }
     }
@@ -72,11 +73,12 @@ fn reachable(name: &str, rects: &[Rect]) {
     seen[0] = true;
     while let Some(i) = queue.pop_front() {
         for &button in &buttons {
-            if let Some(next) = gamepad::focus_step_rect(rects[i], button, rects) {
-                if next < seen.len() && !seen[next] {
-                    seen[next] = true;
-                    queue.push_back(next);
-                }
+            if let Some(next) = gamepad::focus_step_rect(rects[i], button, rects)
+                && next < seen.len()
+                && !seen[next]
+            {
+                seen[next] = true;
+                queue.push_back(next);
             }
         }
     }
