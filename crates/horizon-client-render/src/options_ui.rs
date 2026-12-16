@@ -1929,6 +1929,8 @@ pub struct OptionsUi {
     controller: shell::Shell<crate::controller_ui::ControllerScreen>,
     /// Horizon Extras, on the settings shell.
     pub(crate) extras: shell::Shell<crate::extras_ui::ExtrasScreen>,
+    /// A registered page of its own, on the settings shell.
+    pub(crate) added: shell::Shell<crate::extras_ui::AddedScreen>,
     /// The radial menu's pages, on the settings shell.
     radial: shell::Shell<crate::radial_editor::RadialScreen>,
     /// The list of actions for one of the radial menu's slots.
@@ -2037,6 +2039,7 @@ impl Default for OptionsUi {
             graphics: Default::default(),
             controller: Default::default(),
             extras: Default::default(),
+            added: Default::default(),
             radial: Default::default(),
             radial_pick: Default::default(),
             shader: Default::default(),
@@ -3169,7 +3172,7 @@ impl OptionsUi {
             Page::ModBrowser => self.mod_browser_rows(),
             Page::ModProject => self.mod_project_rows(),
             Page::NativeMod(i) => self.native_rows(s, i),
-            Page::Added(i) => self.added_rows(s, i),
+            Page::Added(_) => Vec::new(),
             _ => {
                 let _ = s;
                 Vec::new()
