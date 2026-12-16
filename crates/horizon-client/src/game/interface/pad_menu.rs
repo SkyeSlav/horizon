@@ -251,6 +251,14 @@ impl MenuCursor {
         self.pending = None;
         self.armed = None;
     }
+
+    /// Tab past the last widget of an editor overlay returns to text editing:
+    /// the focus goes, and `pos` must go too, or the next poll refocuses the
+    /// nearest target (`pad_follow_focus`).
+    pub(super) fn clear_keyboard_focus(&mut self) {
+        self.focus = None;
+        self.pos = None;
+    }
 }
 
 /// The target of the one widget called `name` (`widgets::slug`). None when several are: the
@@ -2722,6 +2730,21 @@ mod tests {
         assert!(menu.focus.is_none());
         assert!(menu.origin.is_none());
         assert!(!menu.slider_edit);
+    }
+
+    #[test]
+    fn clear_keyboard_focus_clears_pos_too() {
+        let mut menu = MenuCursor {
+            focus: Some(Target {
+                rect: [229.0, 98.0, 20.0, 18.0],
+                kind: Kind::Button,
+            }),
+            pos: Some((100.0, 120.0)),
+            ..MenuCursor::default()
+        };
+        menu.clear_keyboard_focus();
+        assert!(menu.focus.is_none());
+        assert!(menu.pos.is_none());
     }
 
     #[test]

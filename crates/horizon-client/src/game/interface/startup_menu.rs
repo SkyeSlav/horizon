@@ -1002,6 +1002,7 @@ impl Loading {
             rows_take_enter,
             gui: (batch.width, batch.height),
             editor: false,
+            editor_editing: false,
         };
         let act = key_focus::act(nav, focus, &targets, ctx);
         if act == Act::Pass {

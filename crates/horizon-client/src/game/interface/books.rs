@@ -2191,6 +2191,10 @@ mod page_turn_sound_tests {
 mod book_escape_tests;
 
 #[cfg(test)]
+#[path = "tests/book_target_draw_tests.rs"]
+mod book_target_draw_tests;
+
+#[cfg(test)]
 #[path = "tests/lectern_tests.rs"]
 mod lectern_tests;
 

@@ -79,6 +79,9 @@ pub(super) struct Context {
     pub gui: (f32, f32),
     /// Whether an editor overlay (book or sign) is active.
     pub editor: bool,
+    /// The editor overlay takes text input (sign or book edit): false for
+    /// book view/lectern.
+    pub editor_editing: bool,
 }
 
 fn horizontal(button: Button) -> bool {
@@ -151,7 +154,11 @@ fn editor_act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context)
         },
         (Nav::Arrow(_), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
-        (Nav::Arrow(_), None) => Act::Pass,
+        (Nav::Arrow(_), None) if ctx.editor_editing => Act::Pass,
+        (Nav::Arrow(b), None) => {
+            let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
+            gamepad::focus_step_rect(edge(ctx.gui, b), b, &rects).map_or(Act::Pass, Act::Focus)
+        }
         (Nav::Select, _) if ctx.typing => Act::Pass,
         (Nav::Select, None) => Act::Pass,
         (Nav::Select, Some(t)) => match t.kind {
@@ -369,6 +376,7 @@ mod tests {
         rows_take_enter: false,
         gui: (427.0, 240.0),
         editor: false,
+        editor_editing: false,
     };
 
     #[test]
@@ -597,6 +605,7 @@ mod tests {
         let targets = [b];
         let ctx = Context {
             editor: true,
+            editor_editing: true,
             ..CTX
         };
         // Tab forward from no focus lands on first target
@@ -618,6 +627,7 @@ mod tests {
         let targets = [f, b];
         let ctx = Context {
             editor: true,
+            editor_editing: true,
             ..CTX
         };
         // Arrow with Field focus passes
@@ -644,6 +654,7 @@ mod tests {
         let targets = [b, f];
         let ctx = Context {
             editor: true,
+            editor_editing: true,
             ..CTX
         };
         // Select presses button when focused
@@ -652,6 +663,45 @@ mod tests {
         assert_eq!(act(Nav::Select, Some(f), &targets, ctx), Act::Pass);
         // Select passes with no focus
         assert_eq!(act(Nav::Select, None, &targets, ctx), Act::Pass);
+    }
+
+    #[test]
+    fn editor_view_arrow_from_no_focus_starts_at_edge_but_editing_passes() {
+        let targets = [
+            button(164.0, 60.0),
+            button(164.0, 84.0),
+            button(10.0, 200.0),
+        ];
+        let view = Context {
+            editor: true,
+            editor_editing: false,
+            ..CTX
+        };
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadDown), None, &targets, view),
+            Act::Focus(0)
+        );
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadUp), None, &targets, view),
+            Act::Focus(2)
+        );
+        assert_eq!(
+            act(Nav::Arrow(Button::DPadRight), None, &targets, view),
+            Act::Focus(2)
+        );
+        let editing = Context {
+            editor: true,
+            editor_editing: true,
+            ..CTX
+        };
+        for b in [
+            Button::DPadDown,
+            Button::DPadUp,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ] {
+            assert_eq!(act(Nav::Arrow(b), None, &targets, editing), Act::Pass);
+        }
     }
 }
 
@@ -759,6 +809,7 @@ mod book_target_tests {
             rows_take_enter: false,
             gui: (427.0, 240.0),
             editor: true,
+            editor_editing: true,
         };
         assert_eq!(
             act(Nav::Tab { forward: true }, Some(done), &[done], ctx),

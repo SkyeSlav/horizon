@@ -111,12 +111,22 @@ impl Game<'_> {
             focus = Some(clicked);
             slider_edit = true;
         }
+        let editor = self.active_editor_overlay();
+        let editor_editing = match editor {
+            Some(super::EditorOverlay::Sign) => true,
+            Some(super::EditorOverlay::Book) => {
+                matches!(self.book, Some(super::BookScreen::Edit { .. }))
+            }
+            None => false,
+        };
         let ctx = key_focus::Context {
             slider_edit,
-            typing: self.edit_box_focused() || (self.active_editor_overlay().is_some() && focus.is_none_or(|f| f.kind == Kind::Field)),
+            typing: self.edit_box_focused()
+                || (editor_editing && focus.is_none_or(|f| f.kind == Kind::Field)),
             rows_take_enter: self.title.as_ref().is_some_and(|t| t.list_focused()),
             gui: self.gui_size(),
-            editor: self.active_editor_overlay().is_some(),
+            editor: editor.is_some(),
+            editor_editing,
         };
         let act = key_focus::act(nav, focus, &targets, ctx);
         if act == Act::Pass {
@@ -161,7 +171,7 @@ impl Game<'_> {
                 // AbstractButton.keyPressed: onPress, with its click sound.
                 game.pad_click_at(event_loop, focus.center(), false);
             }
-            (Act::ClearFocus, _) => game.pad.menu.focus = None,
+            (Act::ClearFocus, _) => game.pad.menu.clear_keyboard_focus(),
             (Act::ToggleSlider, _) => game.pad.menu.slider_edit = !slider_edit,
             (Act::Nudge(sign), Some(focus)) => game.pad_nudge(event_loop, focus, sign),
             _ => {}
