@@ -250,14 +250,13 @@ impl ViewedWorld {
         let mut changed = false;
         if let Some(horizon_client::containers::BlockEntity::Mod(entity)) =
             self.world.block_entities.get_mut(&key)
+            && entity.id() == declared
         {
-            if entity.id() == declared {
-                same_type = true;
-                if let Some(fields) = merged {
-                    let before = entity.revision();
-                    entity.merge_update_tag(fields);
-                    changed = entity.revision() != before;
-                }
+            same_type = true;
+            if let Some(fields) = merged {
+                let before = entity.revision();
+                entity.merge_update_tag(fields);
+                changed = entity.revision() != before;
             }
         }
         if changed {
