@@ -194,7 +194,7 @@ pub trait ClientItemExtensionsRegistrar {
     /// An unknown texture refuses registration by name.
     fn register_texture(&mut self, name: &str) -> Result<ArmorTextureRef, String>;
 
-    /// Attach the one provider for this item. Duplicates name both providers.
+    /// Attach the one provider for this item. A duplicate refuses naming the item slot.
     fn client_item_extensions(
         &mut self,
         item: ItemKey,
@@ -209,8 +209,10 @@ pub trait ClientItemExtensionsRegistrar {
 // host dispatch, not serialized.
 pub struct ClientItemExtensionRegistry {
     generation: u64,
-    models: Vec<(String, ModelPart)>,
-    textures: Vec<String>,
+    // Tombstoned on rollback (`None`) so references issued to a discarded
+    // listener never resolve to a later listener's bindings.
+    models: Vec<Option<(String, ModelPart)>>,
+    textures: Vec<Option<String>>,
     providers: std::collections::HashMap<ItemKey, Arc<dyn ClientItemExtensions>>,
     known_texture: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
@@ -242,7 +244,7 @@ impl ClientItemExtensionRegistry {
         if generation != self.generation || index == 0 {
             return None;
         }
-        self.models.get(index as usize - 1).map(|(_, model)| model)
+        self.models.get(index as usize - 1).and_then(Option::as_ref).map(|(_, model)| model)
     }
 
     /// The sprite name a reference names, or None for default and stale refs.
@@ -251,7 +253,7 @@ impl ClientItemExtensionRegistry {
         if generation != self.generation || index == 0 {
             return None;
         }
-        self.textures.get(index as usize - 1).map(String::as_str)
+        self.textures.get(index as usize - 1).and_then(Option::as_deref)
     }
 
     /// Snapshot sizes before one listener runs, for panic discard.
@@ -270,9 +272,47 @@ impl ClientItemExtensionRegistry {
     // hidden: engine dispatch only; mods register through the registrar
     #[doc(hidden)]
     pub fn __rollback(&mut self, snapshot: (usize, usize, Vec<ItemKey>)) {
-        self.models.truncate(snapshot.0);
-        self.textures.truncate(snapshot.1);
+        for model in &mut self.models[snapshot.0..] {
+            *model = None;
+        }
+        for texture in &mut self.textures[snapshot.1..] {
+            *texture = None;
+        }
         self.providers.retain(|item, _| snapshot.2.contains(item));
+    }
+}
+
+/// Refuse a malformed tree by name: non-finite pose, geometry or texture
+/// coordinates anywhere in the tree, or duplicate child names at one level.
+fn validate_model(name: &str, model: &ModelPart) -> Result<(), String> {
+    fn finite(values: impl IntoIterator<Item = f32>) -> bool {
+        values.into_iter().all(f32::is_finite)
+    }
+    fn walk(part: &ModelPart) -> bool {
+        let pose = part.store_pose();
+        let initial = part.initial_pose();
+        finite([
+            pose.x, pose.y, pose.z, pose.x_rot, pose.y_rot, pose.z_rot, pose.x_scale,
+            pose.y_scale, pose.z_scale, initial.x, initial.y, initial.z, initial.x_rot,
+            initial.y_rot, initial.z_rot, initial.x_scale, initial.y_scale, initial.z_scale,
+        ]) && part.polygons.iter().all(|polygon| {
+            finite(polygon.normal)
+                && polygon
+                    .vertices
+                    .iter()
+                    .all(|vertex| finite(vertex.pos) && finite([vertex.u, vertex.v]))
+        }) && {
+            let mut names: Vec<&str> = part.children().map(|(child, _)| child).collect();
+            names.sort_unstable();
+            names.windows(2).all(|pair| pair[0] != pair[1])
+        } && part.children().all(|(_, child)| walk(child))
+    }
+    if walk(model) {
+        Ok(())
+    } else {
+        Err(format!(
+            "client item extension model {name:?} is malformed: non-finite values or duplicate child names"
+        ))
     }
 }
 
@@ -283,12 +323,13 @@ impl ClientItemExtensionsRegistrar for ClientItemExtensionRegistry {
                 "client item extension model {name:?} is not namespace-qualified"
             ));
         }
-        if self.models.iter().any(|(existing, _)| existing == name) {
+        if self.models.iter().flatten().any(|(existing, _)| existing == name) {
             return Err(format!(
                 "client item extension model {name:?} is already registered on this load"
             ));
         }
-        self.models.push((name.to_owned(), model.clone()));
+        validate_model(name, model)?;
+        self.models.push(Some((name.to_owned(), model.clone())));
         Ok(ArmorModelRef::__new(
             self.generation,
             self.models.len() as u32,
@@ -301,10 +342,10 @@ impl ClientItemExtensionsRegistrar for ClientItemExtensionRegistry {
                 "client item extension texture {name:?} is not bound in this load's atlas"
             ));
         }
-        if let Some(index) = self.textures.iter().position(|existing| existing == name) {
+        if let Some(index) = self.textures.iter().position(|existing| existing.as_deref() == Some(name)) {
             return Ok(ArmorTextureRef::__new(self.generation, index as u32 + 1));
         }
-        self.textures.push(name.to_owned());
+        self.textures.push(Some(name.to_owned()));
         Ok(ArmorTextureRef::__new(
             self.generation,
             self.textures.len() as u32,
@@ -418,10 +459,33 @@ mod tests {
         registry
             .client_item_extensions(ItemKey(2), Arc::new(Provider))
             .unwrap();
+        let discarded_model = registry.model(ArmorModelRef::__new(7, 1)).map(|_| ());
+        assert!(discarded_model.is_some());
         registry.__rollback(snapshot);
+        // References issued to the discarded listener stay invalid and are
+        // not reused by the next listener's bindings.
+        assert!(registry.model(ArmorModelRef::__new(7, 1)).is_none());
+        assert!(registry.texture(ArmorTextureRef::__new(7, 1)).is_none());
+        let replacement = registry
+            .register_model(
+                "example:chest",
+                &ModelPart::new(Vec::new(), Vec::new(), PartPose::ZERO),
+            )
+            .unwrap();
+        assert_ne!(replacement.__parts(), (7, 1));
+        assert!(registry.model(ArmorModelRef::__new(7, 1)).is_none());
+        assert!(registry.model(replacement).is_some());
         assert!(registry.provider(ItemKey(1)).is_some());
         assert!(registry.provider(ItemKey(2)).is_none());
-        assert!(registry.models.is_empty());
-        assert!(registry.textures.is_empty());
+        assert!(registry.models[0].is_none());
+        assert!(registry.textures[0].is_none());
+    }
+    #[test]
+    fn malformed_model_refuses_by_name() {
+        let mut registry = registry();
+        let mut model = ModelPart::new(Vec::new(), Vec::new(), PartPose::ZERO);
+        model.x = f32::NAN;
+        let refused = registry.register_model("example:chest", &model).unwrap_err();
+        assert!(refused.contains("example:chest"), "{refused}");
     }
 }
