@@ -151,6 +151,7 @@ impl Game<'_> {
         if self.screen == screen {
             return;
         }
+        let requested = screen;
         let mut screen = screen;
         let mut owner = None;
         let mut replaced = None;
@@ -175,6 +176,14 @@ impl Game<'_> {
         }
         if self.screen == Screen::Options {
             self.ui.options.discard_draw();
+        }
+        if self.screen == Screen::Mod
+            && self.native_replaced_screen == Some(Screen::Inventory)
+            && requested != Screen::Inventory
+        {
+            // Leaving an inventory replacement (Escape, `mod_screen_close`, or
+            // another screen): close the menu it covers like stock Escape.
+            self.close_container();
         }
         self.apply_screen_with_mod_book(screen, owner);
         if owner.is_some() {
@@ -398,6 +407,11 @@ impl Game<'_> {
         match decision {
             ScreenDecision::Keep => return false,
             ScreenDecision::ModScreen(mod_id) => {
+                if self.screen == Screen::Mod
+                    && self.native_replaced_screen == Some(Screen::Inventory)
+                {
+                    self.close_container();
+                }
                 self.native_replaced_screen = None;
                 self.apply_screen(Screen::Mod, Some(mod_id));
                 self.screen_state.observed = self.observed_now();
@@ -2651,6 +2665,12 @@ impl Game<'_> {
                 self.native_replaced_screen = None;
                 self.mod_screen_detached_menu = None;
                 return;
+            }
+            if self.native_replaced_screen == Some(Screen::Creative) {
+                // Stock creative Escape clears carried, pad focus and the mod browser.
+                self.pad_clear_focus();
+                self.mod_browser_closed();
+                self.carried = None;
             }
             self.set_screen(Screen::Playing);
             if self.screen == Screen::Mod {

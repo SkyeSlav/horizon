@@ -469,6 +469,73 @@ fn replaced_screen_records_the_stock_screen_and_inherits_its_pause() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn closing_a_replacement_returns_or_clears_the_carried_stack_as_stock() {
+    run(|game, _log, answer| {
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Inventory);
+        assert_eq!(game.screen, Screen::Mod);
+        game.carried = Some(ItemStack::new("minecraft:stone", 4));
+        game.craft_grid[0] = Some(ItemStack::new("minecraft:dirt", 2));
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        assert!(game.carried.is_none());
+        let stone: u32 = game
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|stack| &*stack.item == "minecraft:stone")
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(stone, 4);
+        let dirt: u32 = game
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|stack| &*stack.item == "minecraft:dirt")
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(dirt, 2);
+        assert_eq!(game.replaced_screen(), None);
+
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Creative);
+        assert_eq!(game.screen, Screen::Mod);
+        game.carried = Some(ItemStack::new("minecraft:stone", 3));
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        assert!(game.carried.is_none());
+        let stone: u32 = game
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|stack| &*stack.item == "minecraft:stone")
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(stone, 4);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_replacement_excludes_no_stock_areas() {
+    run(|game, _log, answer| {
+        let batch = HudBatch::scratch([854, 480]);
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Inventory);
+        assert_eq!(game.screen, Screen::Mod);
+        assert!(game.screen_own_exclusion(&batch).is_empty());
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Creative);
+        assert_eq!(game.screen, Screen::Mod);
+        assert!(game.screen_own_exclusion(&batch).is_empty());
+    });
+}
+
 /// Turning the replacement option off keeps the stock screen requested.
 #[test]
 #[ignore = "daily"]
@@ -929,7 +996,10 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         let covered = game
             .screen_menu()
             .expect("covered container menu stays addressable");
-        assert_eq!(covered.kind(game), Some(Some("minecraft:generic_9x3".into())));
+        assert_eq!(
+            covered.kind(game),
+            Some(Some("minecraft:generic_9x3".into()))
+        );
         assert_eq!(take(log), ["opening inventory->mod"]);
         assert_eq!(game.screen_change_view(Screen::Mod).slots, 0);
         assert_eq!(game.screen_view_at(Screen::Mod, [0.0; 4]).slots, 0);

@@ -1,0 +1,3 @@
+ids = ["handle:MenuRef::slot_backing"]
+why = "Client mods can read slot backing for the open container screen: the inventory menu in full and the player slots of other container menus, under a mod screen replacing the inventory or creative screen as well. Container slots of non-inventory menus answer None on the client because their backing identity is not known client side."
+migrate = "Additive. MenuRef::slot_backing now answers on clients instead of only on servers; container slots of container menus still return None on the client."
