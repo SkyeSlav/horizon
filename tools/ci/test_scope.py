@@ -71,6 +71,8 @@ READERS = {
     ],
     # The daily Character comparator reads the original public-JDK API helper.
     "horizon-core": ["tools/JavaCharacterTables.java"],
+    # The generated-reference test reads the reference; launch reads the research lock.
+    "horizon-ctl": ["docs/horizon-ctl-commands.md", "research-lock.json"],
     # The build scripts hand the repository root to the generator.
     "horizon-engine-slots": MOD_API_GEN,
     "horizon-game": ["packaging/windows/exe.rs"],
