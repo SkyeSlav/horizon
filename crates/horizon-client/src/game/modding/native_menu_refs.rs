@@ -24,17 +24,18 @@ impl Game<'_> {
     /// A drag expands to one complete quick-craft gesture.
     /// Refuses stale menus, invalid slots/hotbar indices, spectators, non-client hosts,
     /// the creative inventory screen and empty batches without changing items.
+    /// The live local inventory menu (window 0) also clicks while playing.
     /// True means submitted, not accepted by the server: its corrections win.
     pub(super) fn menu_click(&mut self, menu: MenuRef, clicks: &[MenuClick]) -> bool {
         // The live inventory menu (window 0) stays clickable while playing,
         // as it was before screen replacement; other menus need their screen
         // (or its replacement) present.
-        let live_inventory =
-            self.screen == super::Screen::Playing && menu.fields().window == 0;
+        let open = self.menu_screen_present()
+            || (self.screen == super::Screen::Playing && menu.fields().window == 0);
         if self.is_logical_server()
             || self.screen == super::Screen::Creative
             || self.spectator()
-            || !(self.menu_screen_present() || live_inventory)
+            || !open
         {
             return false;
         }
