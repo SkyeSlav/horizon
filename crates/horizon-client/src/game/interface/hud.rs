@@ -213,6 +213,20 @@ impl Game<'_> {
             self.draw_music_toast(batch, false);
             return;
         }
+        if self.screen == Screen::Mod && self.title.is_some() {
+            // A mod's screen replaces the title; no level HUD is behind it.
+            let drawn = self.draw_screen_with_pre_hook(batch);
+            if drawn {
+                self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
+                self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
+            }
+            self.draw_screen_with_post_hook(batch);
+            self.draw_toasts(batch, false);
+            self.draw_tutorial_toasts(batch, false);
+            self.draw_pack_toasts(batch, false);
+            self.draw_music_toast(batch, false);
+            return;
+        }
         // A link confirmation asked from Options over the title (the Mods
         // screen's Homepage, Issues and License links, Accessibility Help and
         // Browse Mods' Open project page) replaces the title for the frame,
@@ -410,7 +424,7 @@ impl Game<'_> {
             // before any of the affected HUD layers draw.
             let has_experience = !self.creative && !spectator;
             let jumpable_vehicle = !spectator && self.jumpable_mount();
-            let has_waypoints = self.waypoints.has_waypoints();
+            let has_waypoints = self.has_waypoints();
             let experience_recent = self.experience_recent();
             let vanilla_contextual_bar = hud_layout::ContextualBar::next(
                 has_waypoints,
