@@ -705,10 +705,10 @@ fn json_content(
                 || fields.contains_key("sprite")
             {
                 for key in ["sprite", "atlas"] {
-                    if let Some(value) = json_present(fields, key) {
-                        if !json_identifier(value) {
-                            return Err(format!("Invalid identifier: {value}"));
-                        }
+                    if let Some(value) = json_present(fields, key)
+                        && !json_identifier(value)
+                    {
+                        return Err(format!("Invalid identifier: {value}"));
                     }
                 }
             }
