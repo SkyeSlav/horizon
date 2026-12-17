@@ -151,6 +151,8 @@ class Workspace:
                 folder = max((d for d in home.values() if under(source, d)), key=len, default=None)
                 self.dirs[package["name"]].add(folder or posixpath.dirname(source))
         self.home = home
+        self.libs = {p["name"] for p in metadata["packages"]
+                     if any("lib" in target["kind"] for target in p["targets"])}
         self.dependents = {name: set() for name in names}
         for package in metadata["packages"]:
             for dependency in package["dependencies"]:
