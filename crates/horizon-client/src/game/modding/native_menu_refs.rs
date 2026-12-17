@@ -166,7 +166,7 @@ impl Game<'_> {
     fn menu_screen_present(&self) -> bool {
         self.screen == super::Screen::Inventory
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen == Some(super::Screen::Inventory))
+                && self.native_replaced_screen == Some(super::ReplacedScreen::Stock(super::Screen::Inventory)))
     }
 
     fn container_screen_visible(&self) -> bool {

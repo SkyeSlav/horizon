@@ -158,12 +158,13 @@ impl Game<'_> {
             let decision = {
                 let current = self.screen_change_view(self.screen);
                 let new = self.screen_change_view(screen);
-                self.decide_screen(&current, &new, self.screen != Screen::Playing)
+                self.decide_screen(&current, &new, self.screen != Screen::Playing, false)
             };
             match decision {
                 ScreenDecision::Keep => return,
                 ScreenDecision::ModScreen(mod_id) => {
-                    replaced = (screen != Screen::Playing && screen != Screen::Mod).then_some(screen);
+                    replaced = (screen != Screen::Playing && screen != Screen::Mod)
+                        .then_some(ReplacedScreen::Stock(screen));
                     screen = Screen::Mod;
                     owner = Some(mod_id);
                 }
@@ -200,6 +201,7 @@ impl Game<'_> {
         current: &ScreenView<'_>,
         new: &ScreenView<'_>,
         closes: bool,
+        title_replacement: bool,
     ) -> ScreenDecision {
         match self.screen_change(current, new, true, closes) {
             Some(Answered {
@@ -210,7 +212,11 @@ impl Game<'_> {
                 answer: ScreenOpening::ModScreen,
                 mod_id,
                 ..
-            }) if !self.mod_screen_blocked()
+            }) if (!self.mod_screen_blocked()
+                || (title_replacement
+                    && self.lan_acting.is_none()
+                    && !self.screen_over_playing()
+                    && !self.remote_loading()))
                 && self.settings.file.bool("horizonAllowModScreenReplacement") =>
             {
                 ScreenDecision::ModScreen(mod_id)
@@ -349,8 +355,20 @@ impl Game<'_> {
         self.observe_view(self.screen_change_view(self.screen))
             .title
     }
-    /// A mod's own screen cannot open now: over the title screen, a book, a
-    /// sign editor, a dialog or a prompt, with no player or a
+    /// A mod screen can replace the title main page only: while a mod screen
+    /// is up for it (`native_replaced_screen` is `Title`) and the title is in
+    /// `Mode::Main`.
+    pub(in crate::game) fn title_replacement_up(&self) -> bool {
+        self.screen == Screen::Mod
+            && self.native_replaced_screen == Some(ReplacedScreen::Title)
+            && self
+                .title
+                .as_ref()
+                .is_some_and(|t| matches!(t.mode, horizon_client::title::Mode::Main))
+    }
+    /// A mod's own screen cannot open now: over the title screen (except the
+    /// main page, which a replacement may cover when `decide_screen` allows
+    /// it), a book, a sign editor, a dialog or a prompt, with no player or a
     /// world loading, or on a guest's behalf.
     fn mod_screen_blocked(&self) -> bool {
         self.title.is_some()
@@ -393,7 +411,7 @@ impl Game<'_> {
                 .filter(|old| old.overlay);
             let from = from.map(ObservedScreen::view);
             let to = screen_view_with_id(&none, id);
-            self.decide_screen(from.as_ref().unwrap_or(&none), &to, from.is_some())
+            self.decide_screen(from.as_ref().unwrap_or(&none), &to, from.is_some(), false)
         };
         match decision {
             ScreenDecision::Keep => return false,
@@ -454,14 +472,18 @@ impl Game<'_> {
     /// `Minecraft.setScreen` opens the title's screens: `screen_opening` fires
     /// from the title screen shown to the new one, then `screen_closing` for
     /// the one it leaves, and the change applies unless a mod answered
-    /// `Cancel`. A mod's own screen can't open over the title, so `ModScreen`
-    /// opens the screen asked for. Then `screen_init_post` follows and the
-    /// frame's observer is told, so it does not announce it again. Each call
-    /// also sets the title's gate: when no mod listens to the screen hooks
-    /// (`screen_hooks_heard`), `set_mode` applies at once. Run after each window
-    /// event and control command, and each frame.
+    /// `Cancel`. A mod's `ModScreen` answer may replace the title main page
+    /// only (`Mode::Main`, id `title`, governed by `horizonAllowModScreenReplacement`),
+    /// opening the mod's own screen with `replaced_screen` reporting `title`;
+    /// every other title screen is unreplaceable, falls back to the stock
+    /// screen and preempts a main-page replacement. Then `screen_init_post`
+    /// follows and the frame's observer is told, so it does not announce it
+    /// again. Each call also sets the title's gate: when no mod listens to the
+    /// screen hooks (`screen_hooks_heard`), `set_mode` applies at once. Run
+    /// after each window event and control command, and each frame.
     pub(super) fn settle_title_mode(&mut self) {
         let gated = self.screen_hooks_heard();
+        let replacement_up = self.title_replacement_up();
         let Some(title) = self.title.as_mut() else {
             return;
         };
@@ -469,7 +491,12 @@ impl Game<'_> {
         let Some((mode, pending)) = title.take_requested() else {
             return;
         };
-        let (current, id) = (title.mode.id(), mode.id());
+        let current = if replacement_up {
+            "mod"
+        } else {
+            title.mode.id()
+        };
+        let id = mode.id();
         // What changed before is told first.
         let now = self.observed_now();
         self.observe_change(now);
@@ -477,20 +504,46 @@ impl Game<'_> {
             let none = self.screen_change_view(Screen::Playing);
             let from = screen_view_with_id(&none, current);
             let to = screen_view_with_id(&none, id);
-            self.decide_screen(&from, &to, true)
+            self.decide_screen(
+                &from,
+                &to,
+                true,
+                matches!(mode, horizon_client::title::Mode::Main),
+            )
         };
-        if let ScreenDecision::Keep = decision {
-            // Vetoed: the requested screen drops, and so does its pending
-            // side effect — a Realms-create request it carried is restored
-            // to the form still on screen, nothing is started or removed.
-            if let Some(title) = self.title.as_mut() {
-                title.reject_requested(pending);
+        match decision {
+            ScreenDecision::Keep => {
+                // Vetoed: the requested screen drops, and so does its pending
+                // side effect — a Realms-create request it carried is restored
+                // to the form still on screen, nothing is started or removed.
+                if let Some(title) = self.title.as_mut() {
+                    title.reject_requested(pending);
+                }
+                return;
             }
-            return;
+            ScreenDecision::ModScreen(owner) => {
+                if let Some(title) = self.title.as_mut() {
+                    title.apply_requested(mode, pending);
+                    title.clear_removed_children();
+                }
+                self.apply_screen(Screen::Mod, Some(&owner));
+                self.native_replaced_screen = Some(ReplacedScreen::Title);
+                self.build_screen();
+                self.screen_state.observed = self.observed_now();
+                self.run_screen_init_post_id("mod");
+                return;
+            }
+            ScreenDecision::Open => {}
         }
         if let Some(title) = self.title.as_mut() {
             title.apply_requested(mode, pending);
             title.clear_removed_children();
+        }
+        if self.title_replacement_up()
+            || (self.screen == Screen::Mod
+                && self.native_replaced_screen == Some(ReplacedScreen::Title))
+        {
+            self.apply_screen(Screen::Playing, None);
         }
         self.build_screen();
         self.screen_state.observed = self.observed_now();
@@ -502,8 +555,9 @@ impl Game<'_> {
     /// does at startup and when a world closes. `screen_opening` fires to its
     /// screen, then `screen_closing` for an overlay it replaces, before it
     /// shows; `screen_init_post` follows. With no world open nothing else can
-    /// show, so a mod's `Cancel` or its own screen doesn't keep it shut (a
-    /// mod's screen can't open over the title).
+    /// show, so a mod's `Cancel` or its own screen doesn't keep it shut; a
+    /// mod's `ModScreen` answer over the main page opens the mod screen instead
+    /// of the stock main page.
     pub(super) fn show_title(&mut self, mut title: horizon_client::title::Title) {
         title.set_rule_registry(Arc::new(crate::game::api_values::game_rule_registry()));
         self.show_title_with_registry(title);
@@ -520,6 +574,11 @@ impl Game<'_> {
         if self.screen_hooks_heard() {
             self.title_change(None);
         }
+        if self.screen == Screen::Mod
+            && self.native_replaced_screen == Some(ReplacedScreen::Title)
+        {
+            self.apply_screen(Screen::Playing, None);
+        }
         self.title = None;
         self.screen_state.removed_children.clear();
         self.build_screen();
@@ -527,7 +586,7 @@ impl Game<'_> {
     }
     /// The hooks of the title appearing (`to` is its screen) or going
     /// (`None`), from what shows now. What changed before is told first.
-    fn title_change(&mut self, to: Option<&'static str>) {
+    fn title_change(&mut self, to: Option<&'static str>) -> ScreenDecision {
         let now = self.observed_now();
         self.observe_change(now);
         let none = self.screen_change_view(Screen::Playing);
@@ -543,13 +602,14 @@ impl Game<'_> {
             (None, Some(title)) => Some(screen_view_with_id(&none, title.mode.id())),
             (None, None) => None,
         };
+        let target_title = to == Some("title");
         let to = to.map(|id| screen_view_with_id(&none, id));
-        self.screen_change(
+        self.decide_screen(
             from.as_ref().unwrap_or(&none),
             to.as_ref().unwrap_or(&none),
-            true,
             from.is_some(),
-        );
+            target_title,
+        )
     }
 
     pub(super) fn observe_screen(&mut self) {
@@ -2657,7 +2717,9 @@ impl Game<'_> {
                 // `screen_opening` kept it open.
                 return;
             }
-            self.capture(true);
+            if self.title.is_none() {
+                self.capture(true);
+            }
         }
         self.native_mod_screen = None;
         self.native_mod_screen_menu = None;

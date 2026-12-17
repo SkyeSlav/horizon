@@ -486,6 +486,129 @@ fn disabling_mod_screen_replacement_falls_back_to_the_stock_screen() {
     });
 }
 
+/// The title main page is replaceable: the mod screen records `title`, the
+/// title stays in `Main` underneath, and closing returns to the stock main page.
+#[test]
+#[ignore = "daily"]
+fn title_main_page_replacement_records_title_and_close_returns_to_stock() {
+    use horizon_client::title::Mode;
+    run(|game, _log, answer| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = Some(game.new_title(saves));
+        game.settle_title_mode();
+        game.title.as_mut().unwrap().mode = Mode::Select {
+            worlds: Vec::new(),
+            selected: None,
+        };
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.title.as_mut().unwrap().set_mode(Mode::Main);
+        game.settle_title_mode();
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.mod_screen(), Some("screens"));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "title".into(),
+                menu: None,
+            })
+        );
+        assert!(matches!(game.title.as_ref().unwrap().mode, Mode::Main));
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
+        assert!(matches!(game.title.as_ref().unwrap().mode, Mode::Main));
+    });
+}
+
+/// Every other title screen is unreplaceable: it falls back to the screen
+/// asked for and preempts an up main-page replacement.
+#[test]
+#[ignore = "daily"]
+fn protected_title_modes_fall_back_and_preempt_the_replacement() {
+    use horizon_client::title::Mode;
+    run(|game, _log, answer| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = Some(game.new_title(saves));
+        game.settle_title_mode();
+        game.title.as_mut().unwrap().mode = Mode::Select {
+            worlds: Vec::new(),
+            selected: None,
+        };
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.title.as_mut().unwrap().set_mode(Mode::Main);
+        game.settle_title_mode();
+        assert_eq!(game.screen, Screen::Mod);
+        game.title
+            .as_mut()
+            .unwrap()
+            .set_mode(Mode::Onboarding(horizon_client::title::Onboarding::new()));
+        game.settle_title_mode();
+        assert!(matches!(
+            game.title.as_ref().unwrap().mode,
+            Mode::Onboarding(_)
+        ));
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
+    });
+}
+
+/// The replacement option also governs the title main page.
+#[test]
+#[ignore = "daily"]
+fn disabling_replacement_also_governs_the_title_main_page() {
+    use horizon_client::title::Mode;
+    run(|game, _log, answer| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = Some(game.new_title(saves));
+        game.settle_title_mode();
+        game.settings.file.set(
+            "horizonAllowModScreenReplacement",
+            horizon_client::options_file::V::Bool(false),
+        );
+        game.title.as_mut().unwrap().mode = Mode::Select {
+            worlds: Vec::new(),
+            selected: None,
+        };
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.title.as_mut().unwrap().set_mode(Mode::Main);
+        game.settle_title_mode();
+        assert_eq!(game.screen, Screen::Playing);
+        assert!(matches!(game.title.as_ref().unwrap().mode, Mode::Main));
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
+    });
+}
+
+/// Showing the title with a `ModScreen` answer opens the replacement, and
+/// hiding it takes the replacement down with the title.
+#[test]
+#[ignore = "daily"]
+fn showing_the_title_can_open_the_replacement() {
+    run(|game, _log, answer| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.show_title(game.new_title(saves));
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "title".into(),
+                menu: None,
+            })
+        );
+        *answer.lock().unwrap() = None;
+        game.hide_title();
+        assert!(game.title.is_none());
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn the_same_screen_again_fires_nothing() {

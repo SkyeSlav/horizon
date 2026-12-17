@@ -64,6 +64,14 @@ slots. Pause follows the replaced screen: replacing the pause menu, options, or 
 single-player game, replacing the inventory, chat, or creative screen does not, and a mod screen over
 the world does not pause.
 
+The title main page (id `title`) is the one title screen a mod may replace, under the same option.
+The replacement draws as a mod screen, the not-affiliated notice is drawn over it after its own
+drawing, and Escape returns to the stock main page. `request_title` navigation works from the
+replacement as it does from the stock main page. Every other title screen, onboarding and ban
+notices included, is unreplaceable and preempts a main-page replacement when it opens. Opening a mod
+screen over the title with `mod_screen_open` stays refused; replacement happens only by answering
+`ModScreen` as the main page opens.
+
 ## The mouse cursor over a mod's controls
 
 The game shows a pointing hand over its buttons and an I-beam over its text fields. A mod that draws its own

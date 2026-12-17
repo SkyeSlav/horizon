@@ -16,7 +16,7 @@ use mod_api::{BlockEntityDataSource, BlockEntityRef, ClockAdjustment};
 
 use super::native_data_maps::DataMapType;
 use super::{
-    Game, GameLevel, LevelDimension, Screen,
+    Game, GameLevel, LevelDimension, ReplacedScreen, Screen,
     execution_role::{self, ExecutionRole},
     mod_api_host,
     native_block_entity_draw::BlockEntityDraw,

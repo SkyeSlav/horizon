@@ -218,6 +218,28 @@ thread_local! {
     static BUILD_LEVEL_AT_ANY_BLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplacedScreen {
+    Stock(Screen),
+    Title,
+}
+
+impl ReplacedScreen {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Stock(screen) => screen.id(),
+            Self::Title => "title",
+        }
+    }
+
+    fn is_pause_screen(self) -> bool {
+        match self {
+            Self::Stock(screen) => screen.is_pause_screen(),
+            Self::Title => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Playing,
     GameModeSwitcher,
@@ -1998,7 +2020,7 @@ struct Game<'a> {
     /// Private custom-book connection and placement state.
     native_net: native_net::NativeNet,
     /// The stock screen a mod screen replaced or covers, or `None` over the world.
-    native_replaced_screen: Option<Screen>,
+    native_replaced_screen: Option<ReplacedScreen>,
     /// The mod whose own screen is open (`Screen::Mod`).
     native_mod_screen: Option<String>,
     /// The server menu `(window_id, generation)` a mod's sub-screen opened over
@@ -5254,10 +5276,15 @@ impl Game<'_> {
         Ok(())
     }
     /// The title remains the no-level sentinel while a screen of the game's own
-    /// covers it: debug options, or a link confirmation asked from the options.
-    /// Only UI dispatch ignores it; world loading and simulation still see it.
+    /// covers it: debug options, a link confirmation asked from the options, or
+    /// a mod screen replacing the title main page. Only UI dispatch ignores it;
+    /// world loading and simulation still see it.
     fn title_input_active(&self) -> bool {
-        self.title.is_some() && !matches!(self.screen, Screen::DebugOptions | Screen::ConfirmLink)
+        self.title.is_some()
+            && !matches!(
+                self.screen,
+                Screen::DebugOptions | Screen::ConfirmLink | Screen::Mod
+            )
     }
     /// `EditBox.keyPressed` on the title screens' caret fields: Backspace,
     /// Delete, the arrows, Home and End, word-stepping on

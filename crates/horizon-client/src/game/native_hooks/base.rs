@@ -4952,7 +4952,7 @@ impl Game<'_> {
             let decision = {
                 let current = self.screen_change_view(self.screen);
                 let new = self.screen_change_view(Screen::Mod);
-                self.decide_screen(&current, &new, replacing_sub)
+                self.decide_screen(&current, &new, replacing_sub, false)
             };
             match decision {
                 ScreenDecision::Keep => return false,
@@ -4967,7 +4967,7 @@ impl Game<'_> {
         }
         self.apply_screen_with_mod_book(Screen::Mod, Some(owner));
         if !replacing_sub && self.mod_screen().is_some() {
-            self.native_replaced_screen = Some(Screen::Inventory);
+            self.native_replaced_screen = Some(ReplacedScreen::Stock(Screen::Inventory));
         }
         self.mod_screen() == Some(mod_id)
     }

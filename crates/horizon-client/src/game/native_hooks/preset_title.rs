@@ -15,11 +15,25 @@ impl Game<'_> {
             return;
         }
         let id = title.mode.id();
-        self.title_change(Some(id));
+        let decision = self.title_change(Some(id));
         self.screen_state.build.reopened();
         self.title = Some(title);
-        self.build_screen();
-        self.screen_state.observed = self.observed_now();
-        self.run_screen_init_post_id(id);
+        match decision {
+            ScreenDecision::ModScreen(owner) if id == "title" => {
+                self.apply_screen(Screen::Mod, Some(&owner));
+                self.native_replaced_screen = Some(ReplacedScreen::Title);
+                self.build_screen();
+                self.screen_state.observed = self.observed_now();
+                self.run_screen_init_post_id("mod");
+            }
+            _ => {
+                if self.screen == Screen::Mod {
+                    self.apply_screen(Screen::Playing, None);
+                }
+                self.build_screen();
+                self.screen_state.observed = self.observed_now();
+                self.run_screen_init_post_id(id);
+            }
+        }
     }
 }
