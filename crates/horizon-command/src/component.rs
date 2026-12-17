@@ -420,10 +420,15 @@ fn json_present<'a>(
 /// A JSON boolean style flag: `JsonOps` has no number-to-boolean coercion.
 /// `Codec.INT` over `JsonOps`: a JSON number through `Number.intValue`.
 fn json_int(v: &serde_json::Value) -> Option<i32> {
-    let n = v.as_f64().filter(|n| n.is_finite())?;
-    i32::try_from(n.trunc() as i64)
-        .ok()
-        .filter(|_| n.abs() < 2_147_483_648.0)
+    // `Number.intValue` truncates toward zero, then narrows to the low
+    // 32 bits: 4294967297 is page 1, not an error.
+    let n = v.as_f64().filter(|n| n.is_finite())?.trunc();
+    let narrowed = n.rem_euclid(4_294_967_296.0);
+    Some(if narrowed >= 2_147_483_648.0 {
+        (narrowed - 4_294_967_296.0) as i32
+    } else {
+        narrowed as i32
+    })
 }
 fn json_bool(v: &serde_json::Value) -> Result<(), String> {
     v.as_bool()
@@ -694,6 +699,19 @@ fn json_content(
         "object" => {
             horizon_client_core::component::inline_object_fields(fields)
                 .ok_or_else(|| "Invalid object component".to_owned())?;
+            // The atlas form's sprite and atlas are identifiers, as the
+            // SNBT gate already requires.
+            if fields.get("object").and_then(|v| v.as_str()) == Some("atlas")
+                || fields.contains_key("sprite")
+            {
+                for key in ["sprite", "atlas"] {
+                    if let Some(value) = json_present(fields, key) {
+                        if !json_identifier(value) {
+                            return Err(format!("Invalid identifier: {value}"));
+                        }
+                    }
+                }
+            }
             if let Some(fallback) = json_present(fields, "fallback") {
                 json_component(fallback, depth + 1)?;
             }

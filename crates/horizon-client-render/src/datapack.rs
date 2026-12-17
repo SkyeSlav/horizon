@@ -259,6 +259,15 @@ fn zip_metadata(zip: &Zip, id: &str) -> Option<serde_json::Value> {
         None
     }
 }
+/// The pre-codec gate, kept for resource packs: a pack section with a
+/// non-null description. The Component codec gate is data-pack scope.
+pub(crate) fn metadata_present(meta: &serde_json::Value) -> bool {
+    meta.as_object()
+        .and_then(|root| root.get("pack"))
+        .and_then(serde_json::Value::as_object)
+        .and_then(|pack| pack.get("description"))
+        .is_some_and(|description| !description.is_null())
+}
 pub(crate) fn metadata_admissible(meta: &serde_json::Value) -> bool {
     meta.as_object()
         .and_then(|root| root.get("pack"))
@@ -291,7 +300,8 @@ pub fn feature_packs(resources: &Path) -> Vec<DataPack> {
         }
         {
             let id = e.file_name().to_string_lossy().into_owned();
-            let Some(source) = with_overlays(&id, ResourceSource::directory(path), None) else {
+            let Some(source) = with_overlays(&id, ResourceSource::directory(path), Some(&meta))
+            else {
                 continue;
             };
             let mut pack = DataPack {
@@ -3465,6 +3475,10 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&world);
         install(&root, &world).unwrap();
+        assert!(
+            !world.join("datapacks").join("baddescription.zip").exists(),
+            "install must not copy a pack whose description the codec rejects"
+        );
         let installed: Vec<String> = discover(&world).into_iter().map(|p| p.id).collect();
         assert_eq!(installed, ["file/folderpack", "file/sound.zip"]);
         let _ = std::fs::remove_dir_all(&world);
