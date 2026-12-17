@@ -431,6 +431,7 @@ impl Game<'_> {
             Screen::DebugOptions => self.debug_options = None,
             Screen::Mod => {
                 self.native_mod_screen = None;
+                self.native_replaced_screen = None;
                 self.native_mod_screen_menu = None;
                 // The screen is actually removed now: its detached menu
                 // drops with it. (Kept by a veto, the early return above

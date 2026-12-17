@@ -398,6 +398,13 @@ fn replacing_opening_opens_the_mods_screen_instead() {
         assert_eq!(game.screen, Screen::Mod);
         // The second mod answered: the screen is its own, not the passer's.
         assert_eq!(game.mod_screen(), Some("screens"));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "options".into(),
+                menu: None,
+            })
+        );
         // One Opening, for the screen asked for: the replacement does not fire it again.
         assert_eq!(take(log), ["opening paused->options", "closing paused"]);
         *answer.lock().unwrap() = None;
@@ -405,6 +412,67 @@ fn replacing_opening_opens_the_mods_screen_instead() {
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(game.mod_screen(), None);
         assert_eq!(take(log), ["opening mod->playing", "closing mod"]);
+    });
+}
+
+/// A replacement records the stock screen it covers, inherits that screen's
+/// pause policy, and clears the record when the mod screen closes or a stock
+/// screen replaces it.
+#[test]
+#[ignore = "daily"]
+fn replaced_screen_records_the_stock_screen_and_inherits_its_pause() {
+    use mod_api::ScreenIdentity;
+    run(|game, _log, answer| {
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Paused);
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(
+            game.replaced_screen(),
+            Some(ScreenIdentity {
+                id: "paused".into(),
+                menu: None,
+            })
+        );
+        assert!(game.pauses_game());
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.replaced_screen(), None);
+
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Inventory);
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(
+            game.replaced_screen(),
+            Some(ScreenIdentity {
+                id: "inventory".into(),
+                menu: None,
+            })
+        );
+        assert!(!game.pauses_game());
+
+        *answer.lock().unwrap() = None;
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.replaced_screen(), None);
+    });
+}
+
+/// Turning the replacement option off keeps the stock screen requested.
+#[test]
+#[ignore = "daily"]
+fn disabling_mod_screen_replacement_falls_back_to_the_stock_screen() {
+    run(|game, _log, answer| {
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.settings.file.set(
+            "allowModScreenReplacement",
+            horizon_client::options_file::V::Bool(false),
+        );
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
     });
 }
 
@@ -841,6 +909,17 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         assert_eq!(game.screen, Screen::Mod);
         assert_eq!(game.mod_screen(), Some("sub"));
         assert_eq!(game.mod_screen_menu(), Some(menu_key));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "inventory".into(),
+                menu: Some("minecraft:generic_9x3".into()),
+            })
+        );
+        let covered = game
+            .screen_menu()
+            .expect("covered container menu stays addressable");
+        assert_eq!(covered.kind(game), Some(Some("minecraft:generic_9x3".into())));
         assert_eq!(take(log), ["opening inventory->mod"]);
         assert_eq!(game.screen_change_view(Screen::Mod).slots, 0);
         assert_eq!(game.screen_view_at(Screen::Mod, [0.0; 4]).slots, 0);
