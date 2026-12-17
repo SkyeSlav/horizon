@@ -526,7 +526,7 @@ impl Game<'_> {
                     title.apply_requested(mode, pending);
                     title.clear_removed_children();
                 }
-                self.apply_screen(Screen::Mod, Some(&owner));
+                self.apply_screen(Screen::Mod, Some(owner));
                 self.native_replaced_screen = Some(ReplacedScreen::Title);
                 self.build_screen();
                 self.screen_state.observed = self.observed_now();

@@ -20,7 +20,7 @@ impl Game<'_> {
         self.title = Some(title);
         match decision {
             ScreenDecision::ModScreen(owner) if id == "title" => {
-                self.apply_screen(Screen::Mod, Some(&owner));
+                self.apply_screen(Screen::Mod, Some(owner));
                 self.native_replaced_screen = Some(ReplacedScreen::Title);
                 self.build_screen();
                 self.screen_state.observed = self.observed_now();
