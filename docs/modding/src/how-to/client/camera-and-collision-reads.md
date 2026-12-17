@@ -231,6 +231,10 @@ These read the local player as the client sees it. None of them sends packets.
   tex [64, 64], then the hat at uv [40, 8] when `show_hat` is true, the same blits the tab list
   uses. Entries come in no order; join on `uuid`. It is what this client has been sent and
   changes as skins download; `None` outside a world.
+- `ClientHost::client_session().client_lectern(pos)` is the lectern block entity this client
+  tracks at `pos`: `ClientLectern { pos, book, page }`, the book stack on it (or none) and its
+  zero-based current page, read without opening the lectern screen. It is `None` outside a
+  world or when no lectern is tracked there.
 - `ClientHost::local_item_use()` is the item in use: `ItemUse { hand, ticks_used, ticks_remaining }`
   (`isUsingItem`, `getUsedItemHand`, `getTicksUsingItem`, `getUseItemRemainingTicks`).
   `ticks_used + ticks_remaining` is the use duration. It is `None` when no item is in use or no world

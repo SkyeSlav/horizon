@@ -87,6 +87,27 @@ impl Game<'_> {
         ))
     }
 
+    /// The lectern block entity this client tracks at `pos`: its book and
+    /// current page. None outside a logged-in client world or when no
+    /// lectern is tracked there.
+    pub(super) fn native_client_lectern(&self, pos: BlockPos) -> Option<mod_api::ClientLectern> {
+        use super::api_values::TryIntoApi;
+        self.native_session()?;
+        let horizon_client::containers::BlockEntity::Lectern(lectern) =
+            self.world.block_entities.get(&(pos.x, pos.y, pos.z))?
+        else {
+            return None;
+        };
+        Some(mod_api::ClientLectern::new(
+            pos,
+            lectern
+                .book
+                .as_ref()
+                .and_then(|book| book.try_into_api().ok()),
+            usize::try_from(lectern.page).unwrap_or(0),
+        ))
+    }
+
     /// The server dialog open now, read-only. No session gate: dialogs open
     /// during configuration, before a logged-in world exists.
     pub(super) fn native_client_dialog_view(&self) -> Option<mod_api::ClientDialogView> {
@@ -1119,6 +1140,44 @@ pub(super) mod tests {
         assert_eq!(skins.entries[2].uuid, 3);
         assert!(skins.entries[2].slim, "a slim default is slim");
         assert!(!skins.entries[2].show_hat, "a default can hide its hat");
+    }
+
+    /// A lectern read follows the block entity this client tracks.
+    #[test]
+    #[ignore = "daily"]
+    fn lectern_read_follows_the_tracked_block_entity() {
+        use horizon_client::containers::{BlockEntity, Lectern};
+        use horizon_client::items::ItemStack;
+
+        with_client_game(|game| {
+            let pos = BlockPos::new(3, 64, -2);
+            assert_eq!(game.client_session().client_lectern(pos), None);
+            let _server = logged_client(game);
+            assert_eq!(game.client_session().client_lectern(pos), None);
+
+            game.world.block_entities.insert(
+                (pos.x, pos.y, pos.z),
+                BlockEntity::Lectern(Lectern {
+                    book: Some(ItemStack::new("minecraft:writable_book", 1)),
+                    page: 2,
+                }),
+            );
+            let lectern = game.client_session().client_lectern(pos).unwrap();
+            assert_eq!(lectern.pos, pos);
+            assert_eq!(lectern.page, 2);
+            assert!(lectern.book.is_some(), "the tracked book shows");
+
+            game.world.block_entities.insert(
+                (pos.x, pos.y, pos.z),
+                BlockEntity::Lectern(Lectern {
+                    book: None,
+                    page: 0,
+                }),
+            );
+            let lectern = game.client_session().client_lectern(pos).unwrap();
+            assert_eq!(lectern.book, None);
+            assert_eq!(lectern.page, 0);
+        });
     }
 
     pub(in crate::game) fn logged_client(
