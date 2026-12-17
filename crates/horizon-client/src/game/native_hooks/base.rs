@@ -1376,6 +1376,29 @@ impl Game<'_> {
     ) {
         self.fire_screen_mouse_dragged_pre(screen, button, delta, modifiers, canceled);
     }
+    /// Before pointer motion with no button held reaches screen handlers.
+    /// `screen.mouse` is the current GUI position; `delta` is its GUI-space movement.
+    /// Cancel keeps the new cursor position but skips all screen motion handlers.
+    pub(in crate::game) fn native_screen_mouse_moved_pre(
+        &self,
+        screen: &ScreenView<'_>,
+        delta: [f32; 2],
+        modifiers: u32,
+        canceled: &mut bool,
+    ) {
+        self.fire_screen_mouse_moved_pre(screen, delta, modifiers, canceled);
+    }
+    /// Pointer motion over the open screen that was not cancelled, for mods
+    /// that only observe. `screen.mouse` is the current GUI position; `delta`
+    /// is its GUI-space movement.
+    pub(in crate::game) fn native_screen_pointer_motion(
+        &self,
+        screen: &ScreenView<'_>,
+        delta: [f32; 2],
+        modifiers: u32,
+    ) {
+        self.fire_screen_pointer_motion(screen, delta, modifiers);
+    }
     /// The wheel turned over the open screen (`ScreenEvent.MouseScrolled.Pre`,
     /// vanilla's `Screen.mouseScrolled`): `screen` is the screen it is,
     /// `screen.mouse` where the pointer is (so there is no position of its
@@ -4991,6 +5014,39 @@ impl Game<'_> {
     pub(in crate::game) fn options_page(&self) -> Option<String> {
         options_page_name(self.screen, self.ui.options.page())
     }
+    /// Opens mod `mod_id`'s own settings page (`Options > Mods > <mod> > Config`)
+    /// as the only page of Options over the world. Escape or Done returns to
+    /// the world. False, opening nothing, when another mod is calling, the mod
+    /// has no registered settings, or any screen other than the world or
+    /// Options is up.
+    pub(in crate::game) fn open_mod_settings(&mut self, mod_id: &str) -> bool {
+        if Self::another_mods(mod_id)
+            || self.mod_screen_blocked()
+            || !matches!(self.screen, Screen::Playing | Screen::Options)
+        {
+            return false;
+        }
+        self.list_native_mods();
+        let Some(index) = self.settings.mods.installed.iter().position(|row| {
+            row.id == mod_id && row.native.as_ref().is_some_and(|page| !page.settings.is_empty())
+        }) else {
+            return false;
+        };
+        let recipes_return = self.panel.recipes_settings_return;
+        let to_world_options = self.options_to_world_options;
+        let from_title = self.options_from_title;
+        self.panel.recipes_settings_return = Some(Screen::Playing);
+        self.open_options_at(false, horizon_client::options_ui::Page::NativeMod(index));
+        if self.screen != Screen::Options {
+            self.panel.recipes_settings_return = recipes_return;
+            self.options_to_world_options = to_world_options;
+            self.options_from_title = from_title;
+            return false;
+        }
+        self.options_to_world_options = false;
+        self.capture(false);
+        true
+    }
     pub(in crate::game) fn named_options_page(
         name: &str,
     ) -> Option<horizon_client::options_ui::Page> {
@@ -5005,7 +5061,7 @@ impl Game<'_> {
     }
     /// Where the mouse is, in GUI pixels.
     pub(in crate::game) fn cursor(&self) -> [f32; 2] {
-        [self.cursor.0, self.cursor.1]
+        self.cursor.input().into()
     }
     /// A line of text at `(x, y)` in GUI pixels, in `argb` as vanilla's `GuiGraphics` takes it
     /// (`0xFFFFFFFF` is opaque white). Fully transparent text draws nothing, as vanilla's.
@@ -5375,7 +5431,7 @@ mod held_break_slot_tests {
     #[test]
     #[ignore = "daily"]
     fn held_durability_retains_the_stack_hand_and_explicit_break_slot() {
-        use crate::game::{Audio, Game, Hand, Options, Progress, Settings, load_resources};
+        use crate::game::{load_resources, Audio, Game, Hand, Options, Progress, Settings};
         use horizon_client::{items::ItemStack, motion::PlayerMotion};
         use horizon_core::equipment_slot::EquipmentSlot;
         use horizon_core::geometry::Vec3;
