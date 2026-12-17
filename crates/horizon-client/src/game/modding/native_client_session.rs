@@ -75,14 +75,36 @@ impl Game<'_> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
-    /// The local player's fishing hook: its position and whether a fish is biting. None
-    /// when no hook is out or outside a logged-in client world.
+    /// The local player's fishing hook: its position, whether a fish is biting, and whether
+    /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
         self.native_session()?;
-        let (position, biting) = self.local_fishing_hook()?;
+        let (position, biting, open_water) = self.local_fishing_hook()?;
         Some(mod_api::ClientFishingHook::new(
             mod_api::Vec3::new(position.x, position.y, position.z),
             biting,
+            open_water,
+        ))
+    }
+
+    /// The lectern block entity this client tracks at `pos`: its book and
+    /// current page. None outside a logged-in client world or when no
+    /// lectern is tracked there.
+    pub(super) fn native_client_lectern(&self, pos: BlockPos) -> Option<mod_api::ClientLectern> {
+        use super::api_values::TryIntoApi;
+        self.native_session()?;
+        let horizon_client::containers::BlockEntity::Lectern(lectern) =
+            self.world.block_entities.get(&(pos.x, pos.y, pos.z))?
+        else {
+            return None;
+        };
+        Some(mod_api::ClientLectern::new(
+            pos,
+            lectern
+                .book
+                .as_ref()
+                .and_then(|book| book.try_into_api().ok()),
+            usize::try_from(lectern.page).unwrap_or(0),
         ))
     }
 
@@ -1038,6 +1060,7 @@ pub(super) mod tests {
             let hook = game.client_session().client_fishing_hook().unwrap();
             assert_eq!(hook.position, mod_api::Vec3::new(4.0, 5.0, 6.0));
             assert!(!hook.biting, "no bite yet");
+            assert!(!hook.open_water, "no water around the bobber yet");
 
             // DATA_BITING from the server.
             game.handle_packet(C::SetEntityData(play::SetEntityData {
@@ -1059,6 +1082,36 @@ pub(super) mod tests {
                 "the bite ends"
             );
 
+            // Open water around the bobber's block (4, 5, 6): a water layer under it
+            // and air above, across calculateOpenWater's whole 5x4x5 area. The read
+            // answers live, with no bite and no bobbing tick in between.
+            let (water, stone) = {
+                let registry = &game.pack.assets.registry;
+                (
+                    registry.default_state("minecraft:water").unwrap(),
+                    registry.default_state("minecraft:stone").unwrap(),
+                )
+            };
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            for x in 2..=6 {
+                for z in 4..=8 {
+                    game.world.set(x, 4, z, water).unwrap();
+                }
+            }
+            assert!(
+                game.client_session().client_fishing_hook().unwrap().open_water,
+                "open water under the bobber reads open during the lure wait"
+            );
+            // One solid block in the area encloses it.
+            game.world.set(4, 6, 6, stone).unwrap();
+            assert!(
+                !game.client_session().client_fishing_hook().unwrap().open_water,
+                "enclosed water reads not open"
+            );
+
             // Another player's bobber does not move the read.
             game.handle_packet(C::AddEntity(play::AddEntity {
                 id: 12,
@@ -1074,6 +1127,44 @@ pub(super) mod tests {
             .unwrap();
             let hook = game.client_session().client_fishing_hook().unwrap();
             assert_eq!(hook.position, mod_api::Vec3::new(4.0, 5.0, 6.0));
+        });
+    }
+
+    /// A lectern read follows the block entity this client tracks.
+    #[test]
+    #[ignore = "daily"]
+    fn lectern_read_follows_the_tracked_block_entity() {
+        use horizon_client::containers::{BlockEntity, Lectern};
+        use horizon_client::items::ItemStack;
+
+        with_client_game(|game| {
+            let pos = BlockPos::new(3, 64, -2);
+            assert_eq!(game.client_session().client_lectern(pos), None);
+            let _server = logged_client(game);
+            assert_eq!(game.client_session().client_lectern(pos), None);
+
+            game.world.block_entities.insert(
+                (pos.x, pos.y, pos.z),
+                BlockEntity::Lectern(Lectern {
+                    book: Some(ItemStack::new("minecraft:writable_book", 1)),
+                    page: 2,
+                }),
+            );
+            let lectern = game.client_session().client_lectern(pos).unwrap();
+            assert_eq!(lectern.pos, pos);
+            assert_eq!(lectern.page, 2);
+            assert!(lectern.book.is_some(), "the tracked book shows");
+
+            game.world.block_entities.insert(
+                (pos.x, pos.y, pos.z),
+                BlockEntity::Lectern(Lectern {
+                    book: None,
+                    page: 0,
+                }),
+            );
+            let lectern = game.client_session().client_lectern(pos).unwrap();
+            assert_eq!(lectern.book, None);
+            assert_eq!(lectern.page, 0);
         });
     }
 

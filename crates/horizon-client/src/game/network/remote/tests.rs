@@ -1600,7 +1600,7 @@ fn client_menu_generation_changes_on_reused_window_ids() {
 #[test]
 fn client_menu_slot_mapping_covers_inventory_and_containers() {
     for (name, count, first, last) in [
-        ("inventory", 46, 200, 504),
+        ("inventory", 46, 200, 564),
         ("minecraft:crafting", 46, 200, 8),
         ("minecraft:generic_9x3", 63, 300, 8),
         ("minecraft:hopper", 41, 300, 8),
@@ -5595,6 +5595,123 @@ fn look_at_turns_towards_the_target() {
     );
 }
 
+/// `handleLookAt`: a named boat is looked at at its live anchor, not the
+/// point the packet snapshot carries, and `Entity.lookAt` snaps `yHeadRot`,
+/// `yRotO` and `xRotO` with the new turn.
+#[test]
+#[ignore = "daily"]
+fn look_at_turns_to_a_boats_live_anchor_and_snaps_the_old_look() {
+    use horizon_core::geometry::Vec3;
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let _connection = connect_menu_test(game);
+        game.handle_packet(C::Login(play::Login {
+            player_id: 7,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".into()],
+            max_players: 20,
+            chunk_radius: 8,
+            simulation_distance: 8,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            limited_crafting: false,
+            spawn: play::SpawnInfo {
+                dimension_type: 0,
+                dimension: "minecraft:overworld".into(),
+                seed: 1,
+                game_type: 0,
+                previous_game_type: None,
+                debug: false,
+                flat: false,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level: 63,
+            },
+            online_mode: false,
+            enforces_secure_chat: false,
+        }))
+        .unwrap();
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 1,
+            position: [10.5, 70.0, 10.5],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: 0,
+        }))
+        .unwrap();
+        game.yaw = 45.0;
+        game.pitch = 30.0;
+        game.rope_rot_old = (45.0, 30.0);
+        let kind = game.res.player_type().clone().unwrap();
+        let mut model = horizon_client::mobs::Mob::new(0, kind, Vec3::new(10.5, 70.0, 10.5), 45.0);
+        model.head_yaw = 45.0;
+        model.previous_head_yaw = 33.0;
+        model.head_pitch = 30.0;
+        model.previous_head_pitch = 30.0;
+        game.player_model = Some(model);
+        // The boat sits due east of the player; the packet's point says due
+        // south, where it was when the server sent the packet.
+        game.boats.push(super::super::boats::Boat::new(
+            9,
+            "oak".into(),
+            Vec3::new(13.5, 70.0, 10.5),
+            0.0,
+        ));
+        let look_at = |game: &mut Game, anchor: i32| {
+            game.handle_packet(C::PlayerLookAt(play::PlayerLookAt {
+                from: 0,
+                target: [10.5, 70.0, 13.5],
+                entity: Some(play::LookAtEntity { id: 9, anchor }),
+            }))
+            .unwrap();
+        };
+        // Feet anchor: due east is yaw -90 at level pitch.
+        look_at(game, 0);
+        assert!(
+            (game.yaw + 90.0).abs() < 1e-3 && game.pitch.abs() < 1e-3,
+            "{} {}",
+            game.yaw,
+            game.pitch
+        );
+        assert!((game.rope_rot_old.0 + 90.0).abs() < 1e-3 && game.rope_rot_old.1.abs() < 1e-3);
+        let m = game.player_model.as_ref().unwrap();
+        assert!((m.yaw + 90.0).abs() < 1e-3 && (m.previous_yaw + 90.0).abs() < 1e-3);
+        assert!(
+            (m.head_yaw + 90.0).abs() < 1e-3
+                && m.head_pitch.abs() < 1e-3
+                && m.previous_head_pitch.abs() < 1e-3
+        );
+        assert_eq!(m.previous_head_yaw, 33.0, "lookAt does not snap yHeadRotO");
+
+        // Eyes anchor after the boat moved due south: yaw 0, looking down
+        // at the boat's eyes (0.5625 over a 3-block run).
+        game.boats
+            .update(0, |b| b.position = Vec3::new(10.5, 70.0, 13.5));
+        look_at(game, 1);
+        assert!(game.yaw.abs() < 1e-3, "{}", game.yaw);
+        assert!(game.pitch < -10.0 && game.pitch > -11.0, "{}", game.pitch);
+
+        // A thrown eye of ender is tracked outside the camera view, in
+        // `end.eyes`: its live feet anchor (due east here, while the
+        // packet's point says due south) applies all the same.
+        game.end.add_remote_eye(11, [13.5, 70.0, 10.5], [0.0; 3]);
+        game.handle_packet(C::PlayerLookAt(play::PlayerLookAt {
+            from: 0,
+            target: [10.5, 70.0, 13.5],
+            entity: Some(play::LookAtEntity { id: 11, anchor: 0 }),
+        }))
+        .unwrap();
+        assert!(
+            (game.yaw + 90.0).abs() < 1e-3 && game.pitch.abs() < 1e-3,
+            "{} {}",
+            game.yaw,
+            game.pitch
+        );
+    });
+}
+
 /// `handleMovePlayer` moves the player's pitch and the model's old pitch
 /// (`xRotO`) alike: a relative change keeps the ease a tick began, each
 /// end clamped on its own, and an absolute one snaps both (arismoko/horizon#3844).
@@ -6181,8 +6298,8 @@ fn the_creative_sync_covers_inventory_menu_slots_5_to_45_once_each() {
         let game_slot = Game::inventory_screen_slot("inventory", i32::from(slot)).unwrap();
         let expected = match game_slot {
             0..36 => &inventory[game_slot],
-            504 => &offhand,
-            500..504 => &armor[game_slot - 500],
+            564 => &offhand,
+            560..564 => &armor[game_slot - 560],
             _ => panic!("entry {i} went to game slot {game_slot}"),
         };
         assert_eq!(&stacks[i], expected, "entry {i}, menu slot {slot}");
@@ -6213,7 +6330,7 @@ fn a_server_slot_update_leaves_an_unsent_creative_click_to_be_sent() {
 #[test]
 fn every_inventory_menu_slot_is_a_game_slot_and_45_is_the_off_hand() {
     // InventoryMenu: result, 2x2 grid, armour, 27 + 9 inventory slots, then the off hand.
-    assert_eq!(Game::inventory_screen_slot("inventory", 45), Some(504));
+    assert_eq!(Game::inventory_screen_slot("inventory", 45), Some(564));
     let mut seen = std::collections::HashSet::new();
     for slot in 0..46 {
         let internal = Game::inventory_screen_slot("inventory", slot);
@@ -6233,7 +6350,7 @@ fn remote_clicks_find_slots_past_the_old_large_chest_cutoff() {
         ("minecraft:generic_9x5", 8, 80),
         ("minecraft:generic_9x4", 8, 71),
         ("minecraft:generic_9x3", 8, 62),
-        ("inventory", 504, 45),
+        ("inventory", 564, 45),
     ] {
         assert_eq!(
             Game::menu_slot_index(menu, internal),
@@ -6242,8 +6359,52 @@ fn remote_clicks_find_slots_past_the_old_large_chest_cutoff() {
         );
     }
     assert_eq!(Game::menu_slot_index("minecraft:generic_9x6", 354), None);
-    assert_eq!(Game::menu_slot_index("minecraft:generic_9x6", 504), None);
+    assert_eq!(Game::menu_slot_index("minecraft:generic_9x6", 564), None);
     assert_eq!(Game::menu_slot_index("unknown", 0), None);
+}
+
+#[test]
+fn a_mod_menus_equipment_slots_map_to_the_armour_and_off_hand() {
+    use horizon_client::containers::ModMenuType;
+    let plain = ModMenuType {
+        id: "test:plain",
+        slots: 2,
+        data_slots: 0,
+        results: vec![],
+        inputs: vec![],
+        crafting: None,
+        links: None,
+        player_equipment: false,
+    };
+    let equip = ModMenuType {
+        id: "test:charger",
+        player_equipment: true,
+        ..plain.clone()
+    };
+    assert_eq!(Game::mod_menu_screen_slot(&plain, 37), Some(8));
+    assert_eq!(Game::mod_menu_screen_slot(&plain, 38), None);
+    for (slot, screen) in [(38, 560), (39, 561), (40, 562), (41, 563), (42, 564)] {
+        assert_eq!(
+            Game::mod_menu_screen_slot(&equip, slot),
+            Some(screen),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(Game::mod_menu_screen_slot(&equip, 43), None);
+
+    let full = ModMenuType {
+        slots: 256,
+        ..equip
+    };
+    for slot in 0..256 {
+        assert_eq!(Game::mod_menu_screen_slot(&full, slot), Some(300 + slot));
+    }
+    for slot in 0..5 {
+        assert_eq!(
+            Game::mod_menu_screen_slot(&full, 292 + slot),
+            Some(560 + slot)
+        );
+    }
 }
 
 /// `FireworkRocketItem.use` is SUCCESS while gliding: the main hand's
