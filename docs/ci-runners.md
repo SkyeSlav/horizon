@@ -46,9 +46,14 @@ maintainers' vanilla data.
   2.35 baseline; players' binaries must link against its older glibc, and our Linux machines have newer ones;
   Blacksmith lists the 22.04 image as deprecated with no removal date, and a retired pool would leave jobs queued
   and hold later Nightlies, so the way back is changing the five labels in game-build.yml and prebuilt-game-build.yml
-  back to `ubuntu-22.04`), Windows on `windows-latest` (no Windows machine), macOS on `macos-15` (no Mac since
+  back to `ubuntu-22.04`, together with the runner pins and allowlists in tests/test_nightly.py that require the
+  Blacksmith label, then cancelling any Nightly already queued on the retired pool and starting a new one from the
+  corrected revision: a queued run keeps its old workflow revision, and the train starts no new build while one
+  waits), Windows on `windows-latest` (no Windows machine), macOS on `macos-15` (no Mac since
   2026-12). The secret-holding `exporters` and `smoke` jobs stay on GitHub's `ubuntu-24.04` for the vanilla data's two
-  secrets, by [hosted parity](#hosted-parity)'s rules ([the game build's data](#the-game-builds-data)).
+  secrets, by [hosted parity](#hosted-parity)'s rules ([the game build's data](#the-game-builds-data)); `smoke` still
+  executes the Blacksmith-built Linux archive against the private resources, so Blacksmith is trusted for the
+  archive's contents, not only for producing the release bytes.
 
 - **Native Clippy**: `checks` lints `horizon-client --no-default-features`, `horizon-threads`, `horizon-perf-format`,
   `horizon-perf-share` and `horizon-server` on `windows-latest` and Blacksmith's `blacksmith-6vcpu-macos-15`, with all

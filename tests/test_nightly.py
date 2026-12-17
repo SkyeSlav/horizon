@@ -423,6 +423,9 @@ class UntrustedBuildTests(unittest.TestCase):
         game = yaml.safe_load(self.game)
         self.assertEqual(problems(game), [])
         self.assertEqual(game["jobs"]["wasm-std"]["runs-on"], "blacksmith-16vcpu-ubuntu-2204")
+        # The secret-holding jobs stay on GitHub's runners, pinned, not just allowlisted.
+        self.assertEqual(game["jobs"]["exporters"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(game["jobs"]["smoke"]["runs-on"], "ubuntu-24.04")
         # Both Mac builds: Apple Silicon, and Intel cross-built on the same runner.
         legs = {entry["name"]: entry for entry in game["jobs"]["build"]["strategy"]["matrix"]["include"]}
         self.assertEqual((legs["macos"]["os"], legs["macos"].get("target")), ("macos-15", None))
