@@ -2691,6 +2691,7 @@ dependencies = [
  "horizon-items",
  "horizon-protocol",
  "horizon-world",
+ "serde_json",
 ]
 
 [[package]]
