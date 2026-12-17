@@ -21,13 +21,14 @@ impl Game<'_> {
 
     pub(in crate::game) fn open_overlay_screen(&mut self, screen: &'static dyn OverlayScreen) {
         self.native_input.mappings.release_all();
-        screen.opened(self);
         self.screen = Screen::Overlay(screen.id());
         self.keys.clear();
         self.left = false;
         self.right = false;
         self.mining = None;
         self.capture(false);
+        // Last, so a close or choose asked from `opened` stands.
+        screen.opened(self);
     }
 
     pub(in crate::game) fn close_overlay(&mut self) {
@@ -35,6 +36,16 @@ impl Game<'_> {
             screen.closed();
         }
         self.screen = Screen::Playing;
+        self.audio.resume();
+        self.capture(true);
+    }
+
+    /// The screen was already replaced (a server-driven close): deliver
+    /// `closed` to the dismissed screen itself, not the current one.
+    pub(in crate::game) fn overlay_dismissed(&mut self, id: &'static str) {
+        if let Some(screen) = horizon_hooks::screens::engine::find(id) {
+            screen.closed();
+        }
         self.audio.resume();
         self.capture(true);
     }
@@ -89,11 +100,11 @@ impl Game<'_> {
         };
         match event {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
-                if let PhysicalKey::Code(k) = event.physical_key {
-                    if self.settings.keys.translate(k) == Self::trigger_key(screen).map(Ok) {
-                        screen.trigger_released(self);
-                        return true;
-                    }
+                if let PhysicalKey::Code(k) = event.physical_key
+                    && self.settings.keys.translate(k) == Self::trigger_key(screen).map(Ok)
+                {
+                    screen.trigger_released(self);
+                    return true;
                 }
                 false
             }
@@ -124,6 +135,7 @@ impl Game<'_> {
         let mut host = DrawHost {
             entries,
             pending: None,
+            refresh_requested: false,
         };
         let cursor = self.cursor.input();
         {
@@ -134,6 +146,9 @@ impl Game<'_> {
                 cursor,
             };
             screen.draw(&mut canvas, &mut host);
+        }
+        if host.refresh_requested && host.pending.is_none() {
+            horizon_hooks::screens::Host::refresh(self);
         }
         match host.pending {
             Some(None) => horizon_hooks::screens::Host::close(self),
@@ -146,6 +161,7 @@ impl Game<'_> {
 struct DrawHost {
     entries: Vec<Entry>,
     pending: Option<Option<String>>,
+    refresh_requested: bool,
 }
 
 impl Host for DrawHost {
@@ -161,7 +177,9 @@ impl Host for DrawHost {
         self.pending = Some(Some(id.to_string()));
     }
 
-    fn refresh(&mut self) {}
+    fn refresh(&mut self) {
+        self.refresh_requested = true;
+    }
 }
 
 struct OverlayCanvas<'g, 'a> {

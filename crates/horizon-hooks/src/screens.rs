@@ -140,7 +140,8 @@ mod tests {
         );
         assert!(engine::find("missing").is_none());
         assert!(engine::find_by_trigger("key.missing").is_none());
-        crate::engine::seal();
+        // The finds above sealed this registry only; sealing every
+        // registry here would refuse the other registries' tests.
         assert_eq!(register(&ONE), Err(TooLate));
     }
 }
