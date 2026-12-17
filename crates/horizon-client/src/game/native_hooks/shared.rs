@@ -2666,16 +2666,17 @@ impl Game<'_> {
                 self.mod_screen_detached_menu = None;
                 return;
             }
-            if self.native_replaced_screen == Some(Screen::Creative) {
-                // Stock creative Escape clears carried, pad focus and the mod browser.
-                self.pad_clear_focus();
-                self.mod_browser_closed();
-                self.carried = None;
-            }
+            let creative = self.native_replaced_screen == Some(Screen::Creative);
             self.set_screen(Screen::Playing);
             if self.screen == Screen::Mod {
                 // `screen_opening` kept it open.
                 return;
+            }
+            if creative {
+                // Stock creative Escape clears carried, pad focus and the mod browser.
+                self.pad_clear_focus();
+                self.mod_browser_closed();
+                self.carried = None;
             }
             self.capture(true);
         }

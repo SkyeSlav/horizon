@@ -505,6 +505,10 @@ fn closing_a_replacement_returns_or_clears_the_carried_stack_as_stock() {
         game.set_screen(Screen::Creative);
         assert_eq!(game.screen, Screen::Mod);
         game.carried = Some(ItemStack::new("minecraft:stone", 3));
+        *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.carried.as_ref().map(|stack| stack.count), Some(3));
         *answer.lock().unwrap() = None;
         game.close_mod_screen();
         assert_eq!(game.screen, Screen::Playing);
