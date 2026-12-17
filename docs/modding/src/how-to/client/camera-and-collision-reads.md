@@ -167,6 +167,10 @@ when the client level is replaced or the client disconnects; a same-level respaw
 keeps its epoch. Unlike `view_hit` and `raycast`, this does not find blocks
 in distant terrain or return a block behind a targeted entity.
 
+`ClientHost::crosshair_living()` is the vanilla attack-indicator target check: it is
+`true` for an alive living target inside the current main-hand attack reach,
+and `false` otherwise or without a logged-in local client player.
+
 A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 `eye_position(host)`. For the local player these use the current predicted body and pose;
 for a tracked target they use the client's displayed body. Stale handles and entities the
@@ -212,9 +216,13 @@ These read the local player as the client sees it. None of them sends packets.
   order the server added them: `Vec<ClientBossBarEntry>` with each bar's `name` and `progress`
   (0 to 1, as drawn). It is `None` outside a world.
 - `ClientHost::client_session().client_fishing_hook()` is the local player's fishing hook:
-  `ClientFishingHook { position, biting }`. `position` is the bobber's position as the client
-  tracks it; `biting` is true while a fish is biting. It is `None` outside a world or when
-  no hook is out.
+  `ClientFishingHook { position, biting, open_water }`. `position` is the bobber's position as
+  the client tracks it; `biting` is true while a fish is biting; `open_water` is the
+  `FishingHook.calculateOpenWater` condition vanilla's loot predicate tests, computed
+  live at the bobber's block on each read, so it answers during the lure wait too.
+  Before the bobber has floated on water it only reflects the surroundings at its
+  block, so a cast still in flight over land or high above water reads false. It is
+  `None` outside a world or when no hook is out.
 - `ClientHost::client_session().client_player_skins()` is the listed players' skins as the Tab
   overlay draws them: `ClientPlayerSkins { entries }`. Each `ClientPlayerSkin` has the player's
   `uuid`, the skin texture path `skin` (`skins/<hash>` for a downloaded skin, or a default like
