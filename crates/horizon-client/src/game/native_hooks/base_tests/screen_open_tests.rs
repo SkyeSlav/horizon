@@ -1000,10 +1000,7 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         let covered = game
             .screen_menu()
             .expect("covered container menu stays addressable");
-        assert_eq!(
-            covered.kind(game),
-            Some(Some("minecraft:generic_9x3".into()))
-        );
+        assert_eq!(covered.kind(game), Some(Some("minecraft:generic_9x3".into())));
         assert_eq!(take(log), ["opening inventory->mod"]);
         assert_eq!(game.screen_change_view(Screen::Mod).slots, 0);
         assert_eq!(game.screen_view_at(Screen::Mod, [0.0; 4]).slots, 0);
