@@ -163,7 +163,7 @@ impl Game<'_> {
             match decision {
                 ScreenDecision::Keep => return,
                 ScreenDecision::ModScreen(mod_id) => {
-                    replaced = (screen != Screen::Playing).then_some(screen);
+                    replaced = (screen != Screen::Playing && screen != Screen::Mod).then_some(screen);
                     screen = Screen::Mod;
                     owner = Some(mod_id);
                 }
@@ -211,7 +211,7 @@ impl Game<'_> {
                 mod_id,
                 ..
             }) if !self.mod_screen_blocked()
-                && self.settings.file.bool("allowModScreenReplacement") =>
+                && self.settings.file.bool("horizonAllowModScreenReplacement") =>
             {
                 ScreenDecision::ModScreen(mod_id)
             }

@@ -46,7 +46,9 @@ impl Game<'_> {
     /// (`AbstractContainerScreen.onClose`, `LocalPlayer.closeContainer`): the
     /// server is told (`ContainerClose`) and the screen goes. Refuses stale
     /// menus, non-client hosts and a menu whose screen is not open, such as
-    /// the inventory menu while playing.
+    /// the inventory menu while playing. True means the container close was
+    /// committed/sent; the screen transition itself can still be kept by a
+    /// `screen_opening` `Cancel`.
     pub(super) fn menu_close(&mut self, menu: MenuRef) -> bool {
         if self.is_logical_server()
             || !self.menu_screen_present()
@@ -55,6 +57,7 @@ impl Game<'_> {
             return false;
         }
         self.close_container();
+        self.native_replaced_screen = None;
         self.set_screen(super::Screen::Playing);
         self.capture(true);
         true

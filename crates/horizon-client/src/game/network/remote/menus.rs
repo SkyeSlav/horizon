@@ -476,6 +476,9 @@ impl Game<'_> {
         // server-close path stores its fresh capture after this, every
         // other close or replacement leaves it dropped.
         self.native_mod_screen_menu = None;
+        if self.native_replaced_screen == Some(Screen::Inventory) {
+            self.native_replaced_screen = None;
+        }
         self.mod_screen_detached_menu = None;
         if let Some(r) = self.remote.as_mut() {
             r.menu.set(None);
@@ -775,6 +778,9 @@ impl Game<'_> {
         // This path never calls `remote_close_local`, which drops a
         // detached menu; the mount menu replaces any prior one.
         self.native_mod_screen_menu = None;
+        if self.native_replaced_screen == Some(Screen::Inventory) {
+            self.native_replaced_screen = None;
+        }
         self.mod_screen_detached_menu = None;
         self.station = None;
         self.book = None;

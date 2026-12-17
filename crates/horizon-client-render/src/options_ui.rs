@@ -214,7 +214,7 @@ impl Opt {
             Opt::MonochromeLogo => "darkMojangStudiosBackground",
             Opt::PanoramaSpeed => "panoramaScrollSpeed",
             Opt::HideSplashTexts => "hideSplashTexts",
-            Opt::AllowModScreenReplacement => "allowModScreenReplacement",
+            Opt::AllowModScreenReplacement => "horizonAllowModScreenReplacement",
             Opt::NarratorHotkey => "narratorHotkey",
             Opt::RotateWithMinecarts => "rotateWithMinecart",
             Opt::HighContrastBlockOutlines => "highContrastBlockOutline",
@@ -809,7 +809,9 @@ impl Opt {
             Opt::HideLightningFlashes => on_off(s.file.bool("hideLightningFlashes")),
             Opt::MonochromeLogo => on_off(s.file.bool("darkMojangStudiosBackground")),
             Opt::HideSplashTexts => on_off(s.file.bool("hideSplashTexts")),
-            Opt::AllowModScreenReplacement => on_off(s.file.bool("allowModScreenReplacement")),
+            Opt::AllowModScreenReplacement => {
+                on_off(s.file.bool("horizonAllowModScreenReplacement"))
+            }
             Opt::HideMatchedNames
             | Opt::OnlySecureChat
             | Opt::SaveChatDrafts
