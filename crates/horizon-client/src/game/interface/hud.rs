@@ -229,7 +229,7 @@ impl Game<'_> {
                 }
                 self.draw_screen_with_post_hook(batch);
                 if let Some(title) = &self.title {
-                    title.draw_notice(&self.gui.atlas, batch, self.cursor);
+                    title.draw_notice_text(&self.gui.atlas, batch);
                 }
                 self.draw_toasts(batch, false);
                 self.draw_tutorial_toasts(batch, false);

@@ -587,7 +587,7 @@ fn disabling_replacement_also_governs_the_title_main_page() {
 #[test]
 #[ignore = "daily"]
 fn showing_the_title_can_open_the_replacement() {
-    run(|game, _log, answer| {
+    run(|game, log, answer| {
         let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
         game.title = None;
         *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
@@ -601,7 +601,11 @@ fn showing_the_title_can_open_the_replacement() {
             })
         );
         *answer.lock().unwrap() = None;
+        take(log);
         game.hide_title();
+        // The replacement is the screen closing, so it reports as `mod`,
+        // not as the stock `title` underneath it.
+        assert_eq!(take(log), ["opening mod->playing", "closing mod"]);
         assert!(game.title.is_none());
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(game.mod_screen(), None);

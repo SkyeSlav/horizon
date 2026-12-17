@@ -7,7 +7,7 @@
 //! server the screen shows the server's menu (`ClientboundMountScreenOpenPacket`)
 //! and its clicks go out as container clicks; a server's players get theirs
 //! from game/network/lan_mount_menu.rs.
-use super::{Game, Screen};
+use super::{Game, ReplacedScreen, Screen};
 use horizon_client::{
     hud::{HudBatch, rgba},
     items::ItemStack,
@@ -154,6 +154,12 @@ impl Game<'_> {
         // `handleMountScreenOpen` sizes the mount container from the
         // packet's columns (`getInventorySize(columns) == columns * 3`); the
         // caller has already held a non-positive or absurd count in bounds.
+        // A stale stock-inventory replacement identity must not carry into
+        // the mount menu; `show_mount_menu` records a fresh one if the mount
+        // screen itself is replaced.
+        if self.native_replaced_screen == Some(ReplacedScreen::Stock(Screen::Inventory)) {
+            self.native_replaced_screen = None;
+        }
         let columns = columns.min(MAX_MOUNT_COLUMNS);
         self.mount_menu.open = Some(Open {
             mob: entity,

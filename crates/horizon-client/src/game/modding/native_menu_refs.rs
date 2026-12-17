@@ -26,10 +26,15 @@ impl Game<'_> {
     /// the creative inventory screen and empty batches without changing items.
     /// True means submitted, not accepted by the server: its corrections win.
     pub(super) fn menu_click(&mut self, menu: MenuRef, clicks: &[MenuClick]) -> bool {
+        // The live inventory menu (window 0) stays clickable while playing,
+        // as it was before screen replacement; other menus need their screen
+        // (or its replacement) present.
+        let live_inventory =
+            self.screen == super::Screen::Playing && menu.fields().window == 0;
         if self.is_logical_server()
             || self.screen == super::Screen::Creative
             || self.spectator()
-            || !self.menu_screen_present()
+            || !(self.menu_screen_present() || live_inventory)
         {
             return false;
         }
@@ -59,7 +64,11 @@ impl Game<'_> {
         self.close_container();
         self.native_replaced_screen = None;
         self.set_screen(super::Screen::Playing);
-        self.capture(true);
+        // A `screen_opening` Cancel keeps the replacement up; only grab the
+        // pointer when play actually resumes.
+        if self.screen == super::Screen::Playing {
+            self.capture(true);
+        }
         true
     }
 

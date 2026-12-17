@@ -599,7 +599,16 @@ impl Game<'_> {
         let from = match (from, self.title.as_ref()) {
             (Some(old), _) => Some(old.view()),
             // No renderer yet (startup, a test): the title is still known.
-            (None, Some(title)) => Some(screen_view_with_id(&none, title.mode.id())),
+            // A title replacement is the screen actually closing, so it
+            // reports as `mod`, as Escape and `settle_title_mode` report it.
+            (None, Some(title)) => Some(screen_view_with_id(
+                &none,
+                if self.title_replacement_up() {
+                    "mod"
+                } else {
+                    title.mode.id()
+                },
+            )),
             (None, None) => None,
         };
         let target_title = to == Some("title");

@@ -302,6 +302,27 @@ impl Title {
         batch.text_styled(atlas, &text, rect[0], rect[1], u32::MAX, true);
     }
 
+    /// The notice as plain text over a mod screen replacing the title main
+    /// page: same words, same spot, but no button, hover or focus target,
+    /// since the credits press is unreachable from the replacement.
+    pub fn draw_notice_text(&self, atlas: &HudAtlas, batch: &mut HudBatch) {
+        let (w, h) = (batch.width.ceil(), batch.height.ceil());
+        let notice = &lang::get_or(
+            "horizon.title.not_affiliated",
+            "Not affiliated with Mojang or Microsoft",
+        );
+        let tw = HudBatch::text_width(atlas, notice).ceil();
+        let rect = [w - tw - 2.0, h - 10.0, tw, 10.0];
+        batch.text_styled(
+            atlas,
+            &Text::literal(notice),
+            rect[0],
+            rect[1],
+            u32::MAX,
+            true,
+        );
+    }
+
     pub fn draw(
         &self,
         atlas: &HudAtlas,
