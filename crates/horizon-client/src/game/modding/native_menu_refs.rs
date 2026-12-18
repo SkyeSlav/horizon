@@ -177,7 +177,8 @@ impl Game<'_> {
     fn menu_screen_present(&self) -> bool {
         self.screen == super::Screen::Inventory
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen == Some(super::ReplacedScreen::Stock(super::Screen::Inventory)))
+                && self.native_replaced_screen
+                    == Some(super::ReplacedScreen::Stock(super::Screen::Inventory)))
     }
 
     fn container_screen_visible(&self) -> bool {
@@ -306,7 +307,8 @@ impl Game<'_> {
     ) -> Option<Vec<([f32; 4], Option<ItemStack>)>> {
         let creative_screen = self.screen == super::Screen::Creative
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen == Some(super::Screen::Creative));
+                && self.native_replaced_screen
+                    == Some(super::ReplacedScreen::Stock(super::Screen::Creative)));
         if !creative_screen {
             return None;
         }
@@ -734,7 +736,8 @@ impl Game<'_> {
     pub(super) fn menu_destroy_carried(&mut self, menu: MenuRef) -> Option<bool> {
         let creative_screen = self.screen == super::Screen::Creative
             || (self.screen == super::Screen::Mod
-                && self.native_replaced_screen == Some(super::Screen::Creative));
+                && self.native_replaced_screen
+                    == Some(super::ReplacedScreen::Stock(super::Screen::Creative)));
         if self.is_logical_server()
             || !creative_screen
             || self.native_client_menu_name(menu) != Some("inventory")
@@ -1259,7 +1262,8 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
 
             game.screen = Screen::Mod;
-            game.native_replaced_screen = Some(Screen::Inventory);
+            game.native_replaced_screen =
+                Some(super::super::ReplacedScreen::Stock(Screen::Inventory));
             game.native_mod_screen = Some("screens".into());
             game.inventory[9] = Some(ItemStack::new("minecraft:stone", 10));
             game.inventory[0] = Some(ItemStack::new("minecraft:dirt", 5));
@@ -1429,7 +1433,8 @@ mod tests {
 
             game.creative = true;
             game.screen = Screen::Mod;
-            game.native_replaced_screen = Some(Screen::Creative);
+            game.native_replaced_screen =
+                Some(super::super::ReplacedScreen::Stock(Screen::Creative));
             game.native_mod_screen = Some("screens".into());
 
             let player = game.local_player().unwrap();
@@ -1438,9 +1443,11 @@ mod tests {
 
             let batch = HudBatch::new([800, 600], game.settings.gui_scale_inputs());
             assert!(game.creative_catalog_cells(menu, &batch).is_some());
-            game.native_replaced_screen = Some(Screen::Inventory);
+            game.native_replaced_screen =
+                Some(super::super::ReplacedScreen::Stock(Screen::Inventory));
             assert!(game.creative_catalog_cells(menu, &batch).is_none());
-            game.native_replaced_screen = Some(Screen::Creative);
+            game.native_replaced_screen =
+                Some(super::super::ReplacedScreen::Stock(Screen::Creative));
 
             assert_eq!(
                 game.menu_slot_kinds(menu).map(|kinds| kinds.len()),
