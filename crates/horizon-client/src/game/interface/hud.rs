@@ -221,6 +221,13 @@ impl Game<'_> {
                 self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             }
             self.draw_screen_with_post_hook(batch);
+            if self.title_replacement_up() {
+                // The not-affiliated notice is force-drawn over a title
+                // replacement, after the mod screen's own drawing.
+                if let Some(title) = &self.title {
+                    title.draw_notice_text(&self.gui.atlas, batch);
+                }
+            }
             self.draw_toasts(batch, false);
             self.draw_tutorial_toasts(batch, false);
             self.draw_pack_toasts(batch, false);
@@ -247,28 +254,6 @@ impl Game<'_> {
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
             // draws the toast manager on every screen, so a pack download or a
             // resource-reload failure still shows on the title (#4428).
-            if self.title_replacement_up() {
-                let drawn = self.draw_screen_with_pre_hook(batch);
-                if drawn {
-                    self.draw_screen_phase(
-                        batch,
-                        horizon_client::screen_draw::RenderPhase::Background,
-                    );
-                    self.draw_screen_phase(
-                        batch,
-                        horizon_client::screen_draw::RenderPhase::Foreground,
-                    );
-                }
-                self.draw_screen_with_post_hook(batch);
-                if let Some(title) = &self.title {
-                    title.draw_notice_text(&self.gui.atlas, batch);
-                }
-                self.draw_toasts(batch, false);
-                self.draw_tutorial_toasts(batch, false);
-                self.draw_pack_toasts(batch, false);
-                self.draw_music_toast(batch, false);
-                return;
-            }
             let drawn = self.draw_title_screen_with_pre_hook(batch);
             if drawn && let Some(title) = &self.title {
                 let mut decorate = |row: horizon_client::multiplayer::SavedServerRow<'_>,
