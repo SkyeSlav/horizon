@@ -87,7 +87,7 @@ impl Game<'_> {
             id: replaced.id().to_owned(),
             menu: match replaced {
                 ReplacedScreen::Stock(screen) => self.screen_menu_name(screen).map(str::to_owned),
-                ReplacedScreen::Title => None,
+                ReplacedScreen::Title(_) => None,
             },
         })
     }
