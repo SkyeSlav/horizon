@@ -260,8 +260,10 @@ Each dependency group uses shared memory and one copy of the standard library; i
 core wasm shared modules, not components. A layout mismatch or an unresolved dependency is refused
 and named on the Mods page.
 
-The game limits execution time, memory and table usage. A trap or limit hit disables the affected
-group. APIs marked `Not on wasm` in their Rust documentation cannot be used by wasm mods.
+The game limits execution time, memory and table usage. A hook call's time budget counts the
+thread's CPU time, not wall time, so a thread the OS leaves unscheduled does not spend the
+budget; a wall-clock backstop still ends a call blocked in a host call. A trap or limit hit
+disables the affected group. APIs marked `Not on wasm` in their Rust documentation cannot be used by wasm mods.
 
 ### Memory
 
