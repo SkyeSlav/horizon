@@ -37,10 +37,10 @@ jobs:
         with:
           ref: ${{ inputs.branch }}
           persist-credentials: false
-      - name: Install Rust 1.99.1 (pinned to local toolchain; upstream CI floats on stable)
+      - name: Install Rust stable (mirrors upstream CI; pinned 1.99.1 clippy flags pre-existing main code)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.99.1
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
           rustc --version
       - name: Install Linux deps the client links against
         if: matrix.leg != 'fmt'
