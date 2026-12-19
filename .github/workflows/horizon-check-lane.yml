@@ -1,0 +1,76 @@
+name: horizon-check-lane
+# Fork-only pre-filing check lane (SkyeSlav/horizon). Never upstream: the job guard
+# below skips every other repository, and this file lives only on the fork's main.
+# Dispatch with a branch pushed to the fork; get a green run before filing the PR.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch on this fork to check
+        required: true
+        type: string
+      test_filter:
+        description: Optional cargo test name filter (empty runs workspace lib/bin tests)
+        required: false
+        default: ""
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: horizon-check-lane-${{ inputs.branch }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  HORIZON_TELEMETRY_URL: "off"
+jobs:
+  check:
+    if: github.repository == 'SkyeSlav/horizon'
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [fmt, check, clippy, test]
+    name: ${{ matrix.leg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+      - name: Install Rust 1.99.1 (pinned to local toolchain; upstream CI floats on stable)
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.99.1
+          rustc --version
+      - name: Install Linux deps the client links against
+        if: matrix.leg != 'fmt'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev libudev-dev pkg-config
+      - name: Cache cargo registry and target
+        if: matrix.leg != 'fmt'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: horizon-check-${{ matrix.leg }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: horizon-check-${{ matrix.leg }}-
+      - name: fmt
+        if: matrix.leg == 'fmt'
+        run: cargo fmt --all -- --check
+      - name: check
+        if: matrix.leg == 'check'
+        run: cargo check --workspace --locked --all-targets
+      - name: clippy
+        if: matrix.leg == 'clippy'
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: test
+        if: matrix.leg == 'test'
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          if [ -n "$TEST_FILTER" ]; then
+            cargo test --workspace --locked -- "$TEST_FILTER"
+          else
+            cargo test --workspace --locked --lib --bins
+          fi
