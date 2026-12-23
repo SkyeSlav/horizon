@@ -923,11 +923,7 @@ impl Game<'_> {
         let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
         let (hdr_tier, hdr_light) = hdr;
         let plan = plan.get_or_insert_with(|| {
-            state.skin_plan(
-                &self.pack.item_renderer,
-                &self.gui.atlas.sprites,
-                &mut skin,
-            )
+            state.skin_plan(&self.pack.item_renderer, &self.gui.atlas.sprites, &mut skin)
         });
         let sink = (
             item_hdr_light_level(hdr_light, light),
@@ -1383,12 +1379,9 @@ impl Game<'_> {
             // Posed on the GPU when every layer can be, its silhouette too when it glows.
             let skinned = skinning
                 .then(|| match &mut plain_item {
-                    Some((_, _, _, plan)) => self.submit_plain_item_skinned(
-                        (state, hdr, plan),
-                        copies,
-                        packed,
-                        lights,
-                    ),
+                    Some((_, _, _, plan)) => {
+                        self.submit_plain_item_skinned((state, hdr, plan), copies, packed, lights)
+                    }
                     None => self.submit_item_skinned_hdr(state, hdr, copies, packed, lights),
                 })
                 .flatten();

@@ -317,12 +317,15 @@ impl Game<'_> {
             let mut hi = glam::Vec3::NEG_INFINITY;
             let vertices = kept().flat_map(|q| {
                 let axis = gpu_frame_axis(q.normal).unwrap_or_default();
-                q.corners.into_iter().zip(q.uv).map(move |(corner, uv)| SkinVertex {
-                    pos: corner.as_vec3().to_array(),
-                    uv,
-                    axis,
-                    part: 0,
-                })
+                q.corners
+                    .into_iter()
+                    .zip(q.uv)
+                    .map(move |(corner, uv)| SkinVertex {
+                        pos: corner.as_vec3().to_array(),
+                        uv,
+                        axis,
+                        part: 0,
+                    })
             });
             let (first, count) = models.append(
                 &mut frame,
@@ -1408,12 +1411,9 @@ impl Game<'_> {
             // Posed on the GPU when every layer can be.
             let skinned = skinning
                 .then(|| match &mut plain_item {
-                    Some((_, _, plan)) => self.submit_plain_item_skinned(
-                        (state, hdr, plan),
-                        &[matrix],
-                        light,
-                        lights,
-                    ),
+                    Some((_, _, plan)) => {
+                        self.submit_plain_item_skinned((state, hdr, plan), &[matrix], light, lights)
+                    }
                     None => self.submit_item_skinned_hdr(state, hdr, &[matrix], light, lights),
                 })
                 .flatten();
