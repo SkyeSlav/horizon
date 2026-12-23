@@ -58,6 +58,8 @@ check('water-beside-blue-ice', 1, 3, 'brittle_ice[age=0]')
 check('blue-ice-beside-water', 5, 3, 'brittle_ice[age=0]')
 SCRIPT.append(('water-above-check', [cmd('execute if block 9 81 3 minecraft:water')]))
 EXPECTED.append('water-above-check pass')
+# Before that water reaches the holes the broken ice leaves below.
+SCRIPT.append(('forming-cleanup', [cmd('fill -2 80 1 30 81 4 minecraft:air')]))
 
 SCRIPT.append(('standing-setup', [
     ice(3), ice(4), ice(8), ice(12),
@@ -66,9 +68,6 @@ SCRIPT.append(('standing-setup', [
     cmd(f'summon minecraft:stray 12.5 81 0.5 {{{STILL}}}'),
 ]))
 wait('standing')
-# Not compared: says what vanilla saw when a case below does not happen.
-SCRIPT.append(('standing-state', [cmd('data get entity @e[type=minecraft:husk,limit=1]')]
-               + [cmd(f'execute if block 8 80 0 minecraft:brittle_ice[age={age}]') for age in range(4)]))
 check('stand-breaks', 3, 0, 'air')
 check('stand-neighbour', 4, 0, 'brittle_ice[age=1]')
 check('husk-breaks', 8, 0, 'air')
@@ -101,9 +100,7 @@ def shown(lines):
 
 def check_vanilla(native, all_lines):
     if native != EXPECTED:
-        state = [l[:900] for l in all_lines if 'standing-s' in l and ' chat ' in l]
-        return f'vanilla did not exercise the intended cases: {native!r}\n' + '\n'.join(state)
-    return None
+        return f'vanilla did not exercise the intended cases: {native!r}'
 
 
 def main():
