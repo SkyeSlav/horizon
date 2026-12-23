@@ -224,7 +224,7 @@ fn exercise(
     }
 }
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn piston_push_reaction_parts_cache_reload_and_replay() {
     const NAME: &str = "game::native_hooks::piston_push_reaction_tests::piston_push_reaction_parts_cache_reload_and_replay";
     const FLAG: &str = "HORIZON_PISTON_REACTION_CASE";

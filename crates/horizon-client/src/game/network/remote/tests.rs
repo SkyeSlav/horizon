@@ -7467,7 +7467,7 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::menu::Input;

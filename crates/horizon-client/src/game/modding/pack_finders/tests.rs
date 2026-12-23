@@ -423,7 +423,7 @@ fn contributed_experiments_supply_the_chosen_world_flags() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn registered_data_commands_respect_flags_required_packs_and_default_priority() {
     let mut ran = 0;
     for (feature, required) in [(false, false), (false, true), (true, false)] {

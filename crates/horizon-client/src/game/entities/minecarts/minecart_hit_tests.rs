@@ -114,7 +114,7 @@ fn calm(game: &mut Game<'_>, piglin: usize) {
 /// `entity_drops` on, angers the piglins that see the player; a creative hit
 /// only discards the cart, so they stay calm.
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn a_chest_cart_broken_by_a_player_angers_the_piglins_that_see_them() {
     let mut resources = None;
     let mut game = game_with_player(&mut resources);

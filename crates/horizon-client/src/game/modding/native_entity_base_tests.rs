@@ -126,7 +126,7 @@ fn round_trip_base_state(game: &mut super::Game<'_>, entity: EntityRef, label: &
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn base_state_round_trips_for_non_mob_entity_families() {
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());

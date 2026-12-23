@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn title_profile_previews_draw_a_cached_skin_without_opening_a_world() {
         use crate::game::host::draw::GameDrawContext;
         use mod_api::DrawContext;

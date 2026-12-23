@@ -4748,7 +4748,7 @@ mod custom_data_equipment_tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn actual_mob_equipment_projects_typed_custom_data_into_named_predicate_evaluation() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.build_registries();

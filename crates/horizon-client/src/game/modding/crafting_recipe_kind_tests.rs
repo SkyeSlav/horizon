@@ -206,7 +206,7 @@ fn registered_crafting_remainder_drops_through_server_item_toss() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn unregistered_serializer_failed_reload_preserves_previous_recipes() {
     let bad_recipe = Arc::new(AtomicBool::new(false));
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new(

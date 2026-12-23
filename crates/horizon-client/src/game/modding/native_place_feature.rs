@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn place_placed_feature_places_without_biome_filter_and_refuses_biome_filter() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());

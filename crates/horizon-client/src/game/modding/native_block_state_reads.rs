@@ -607,7 +607,7 @@ mod tests {
     /// `LevelHost::block_states()` and `LevelHost::tags()` on `GameLevel` and `ReadLevel` agree
     /// with `Host::block_states()` and `Host::tags()` on `Game`.
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn level_host_block_states_and_tags_agree_with_game_host() {
         use mod_api::prelude::TagsHost;
         use mod_api::{BlockMetadata, LevelHost};

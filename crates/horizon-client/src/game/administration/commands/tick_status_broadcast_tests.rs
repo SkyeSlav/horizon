@@ -116,7 +116,7 @@ fn lan_game<'a>(
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn tick_status_lines_reach_the_other_operators() {
     let mut resources = None;
     let (mut game, rx) = lan_game(&mut resources);

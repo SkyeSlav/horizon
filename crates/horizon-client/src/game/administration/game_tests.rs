@@ -2030,7 +2030,7 @@ mod completed_test_coordinate_feedback_tests {
     use std::sync::Arc;
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn actual_completed_test_retains_player_source_for_coordinate_feedback() {
         let mut resources = None;
         let mut game = tests::server_game(&mut resources);

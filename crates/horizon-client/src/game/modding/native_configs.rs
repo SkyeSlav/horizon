@@ -287,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn config_permissions_and_once_per_side_survive_two_worlds() {
         use mod_api::{Hooks, Host, HostSide, HostTransaction, ModEntry};
         use std::sync::{Arc, Mutex};

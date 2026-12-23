@@ -197,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn the_active_languages_direction_reads_outside_a_world() {
         struct RtlPack;
         impl horizon_client::lang::ResourceSource for RtlPack {

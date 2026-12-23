@@ -182,7 +182,7 @@ impl mod_api::Hooks for ZeroRepair {
 /// A listener that refuses the repair without spending XP must end the mending
 /// walk, not retry the same stack forever (kacpherek on #18864).
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn mending_stops_when_a_listener_zeroes_repair_without_spending_xp() {
     let mods = vec![mod_api::ModEntry::new("zero_repair", Box::new(ZeroRepair))].into();
     let table = table("test:patch", &["any"], true);

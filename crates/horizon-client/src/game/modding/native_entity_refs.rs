@@ -5090,7 +5090,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn level_clip_reads_parked_world_and_refuses_unloaded() {
         use horizon_client::chunk::Chunk;
         use mod_api::{

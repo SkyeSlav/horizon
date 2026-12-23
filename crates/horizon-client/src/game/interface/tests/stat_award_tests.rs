@@ -159,7 +159,7 @@ fn an_award_without_objectives_counts_without_queueing_a_criteria_event() {
 /// An award whose listener creates the first objective still queues its criteria event:
 /// the board is read after the listener returns, not before it ran.
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn a_listener_created_objective_receives_the_awards_criteria_event() {
     let mode = Arc::new(AtomicUsize::new(8));
     let mods: mod_api::Mods =
@@ -562,7 +562,7 @@ fn lan_real_break_and_jump(mods: mod_api::Mods, custom: &str, mode: Option<&Atom
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn real_lan_break_and_jump_use_registered_rewrite_targets() {
     let mode = Arc::new(AtomicUsize::new(0));
     let mods = vec![mod_api::ModEntry::new(

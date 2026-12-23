@@ -1883,7 +1883,7 @@ fn a_seek_to_the_clock_reports_it_and_a_seek_past_a_leave_ends_the_replay_once()
 /// A seek forward across a recorded relative teleport of the player is rebuilt: the player
 /// lands where a fresh open sought there puts it, not on wherever the game's ticks had moved it.
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn a_forward_seek_across_a_relative_teleport_lands_where_a_rebuild_does() {
     use horizon_protocol::packets::play;
     let root = tempfile::tempdir().unwrap();

@@ -840,7 +840,7 @@ fn refused_client_context_keeps_pack_and_listeners() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn client_completion_reads_published_resources_without_world_access() {
     use crate::game::native_entity_refs::tests::with_client_game;
     use mod_api::__private::{ModPhase, PhaseOwner};

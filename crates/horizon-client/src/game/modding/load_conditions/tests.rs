@@ -199,7 +199,7 @@ fn feature_flag_conditions_use_world_and_reload_features_for_recipes_and_carvers
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn load_conditions_recipe_reload_counts_and_failed_candidates_keep_old_recipes() {
     let scratch = tempfile::tempdir().unwrap();
     let count = Arc::new(AtomicUsize::new(0));

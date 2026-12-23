@@ -68,7 +68,7 @@ fn worn(game: &Game<'_>, item: &str, damage: u32) -> ItemStack {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn item_loop_parts_start_from_vanilla_and_decide_the_menus_answers() {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let parts = [

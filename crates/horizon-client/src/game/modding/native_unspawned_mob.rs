@@ -648,7 +648,7 @@ mod tests {
     /// What a listener edits through the editor is on the mob that joins the
     /// level, and the handle reads the edits back inside the call.
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn edits_through_the_editor_are_on_the_mob_that_joins() {
         type Seen = (
             Result<Identifier, UnspawnedMobError>,

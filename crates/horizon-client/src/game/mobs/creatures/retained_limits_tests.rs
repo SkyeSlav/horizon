@@ -147,7 +147,7 @@ fn same_mob_guest_attack_survives_movement_panic() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn repeated_producer_panic_has_bounded_batches() {
     crate::entry::install_client_hooks();
     let probe = Arc::new(MovementPanic {
@@ -550,7 +550,7 @@ impl mod_api::Hooks for RepeatedConsumerHooks {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn successful_mixed_producers_are_bounded_behind_a_repeatedly_failing_consumer() {
     crate::entry::install_client_hooks();
     let probe = Arc::new(RepeatedConsumer {

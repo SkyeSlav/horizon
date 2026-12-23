@@ -189,7 +189,7 @@ fn two_reports_in_one_tick_are_heard_in_order_each_from_the_one_before_when_both
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn a_veto_of_the_first_of_two_reports_in_one_tick_corrects_and_the_second_is_not_heard() {
     let heard = Heard::default();
     let mods = vec![mod_api::ModEntry::new(

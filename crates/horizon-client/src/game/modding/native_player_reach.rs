@@ -66,7 +66,7 @@ mod tests {
     /// survival may not fly until the `mayfly` ability is set. Creative guests use range 5.0;
     /// a main-hand attack-range component replaces the attribute with its min/max and margin.
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn reach_runs_from_the_eyes_to_the_closest_point_and_flight_follows_the_ability() {
         with_guests(|game| {
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();

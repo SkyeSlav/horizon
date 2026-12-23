@@ -1650,7 +1650,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
+    #[ignore]
     fn client_copies_of_other_kinds_ask_and_take_the_answer() {
         use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};

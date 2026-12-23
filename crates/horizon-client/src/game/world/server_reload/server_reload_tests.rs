@@ -868,7 +868,7 @@ fn server_reload_retains_listeners_for_other_hooks() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn server_completion_reads_published_data_without_world_access_on_first_open() {
     use mod_api::__private::{ModPhase, PhaseOwner};
     use mod_api::{HostSide, TagsUpdateCause, TagsUpdatedEvent};

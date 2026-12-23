@@ -24,7 +24,7 @@ fn loaded(game: &mut super::Game<'_>) {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn level_block_break_effect_plays_without_writing_and_refuses_invalid_levels() {
     with_game(|game| {
         loaded(game);

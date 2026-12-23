@@ -55,7 +55,7 @@ impl Hooks for Register {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn a_cancelling_part_silences_level_event_2001_and_keeps_the_debris() {
     let breaks = Breaks::default();
     let mods = vec![ModEntry::new(
@@ -141,7 +141,7 @@ fn a_cancelling_part_silences_level_event_2001_and_keeps_the_debris() {
 }
 
 #[test]
-#[ignore = "daily"]
+#[ignore]
 fn predicted_break_cancels_and_plays_replacement_sound() {
     let breaks = Breaks::default();
     let mods = vec![ModEntry::new(
