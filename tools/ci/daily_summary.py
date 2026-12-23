@@ -9,8 +9,8 @@ closed when every test has a result and nothing is red. Which tests those are co
 tools/ci/ignored-tests/ in this checkout, leg by leg, not from what the legs say about themselves. A comment only
 when a test fails that the issue did not name yet, so its followers hear of news, not of every night.
 
-What it writes is test names, panic locations (`path:line:column`), policy files and numbers. A report's values are
-checked against those shapes first; anything else is left out and counted. The issue is found by its title and its
+What it writes is test names, panic locations (`path:line:column`), policy files and numbers. A report that names a
+test its leg has no row for is not used at all; any other value that hasn't its shape is left out. The issue is found by its title and its
 author, the workflow's own account, so nobody else's issue of that title is ever touched.
 Needs `issues: write`, and GH_TOKEN for `gh`. The exit status is 1 when anything is red or missing, after the issue
 is written: a run without all its results is never a green one.
@@ -29,7 +29,6 @@ from tools.ci import daily_each  # noqa: E402
 
 TITLE = "Daily tests"
 AUTHOR = "github-actions[bot]"
-TEST = re.compile(r"(?=.{1,300}$)[A-Za-z_]\w*(?:::\w+)*", re.ASCII)
 PANIC = re.compile(r"(?:crates|launcher)/[A-Za-z0-9_./-]{1,250}\.rs:\d{1,7}:\d{1,5}")
 POLICY = re.compile(r"tools/ci/ignored-tests/[A-Za-z0-9_.-]{1,120}\.txt")
 SHARD = re.compile(r"[a-z0-9-]{1,60}#\d{1,3}of\d{1,3}")
@@ -58,10 +57,20 @@ def expected_legs(package, legs):
             for number in range(1, legs + 1)}
 
 
+def names_only(report, expected):
+    """Whether every test the report names as red or unsteady is one of `expected`, the leg's rows."""
+    unsteady = report.get("unsteady", [])
+    lists = [report.get(key, []) for key in ("failed", "passes_now", "gone")]
+    if not all(isinstance(found, list) for found in [unsteady, *lists]):
+        return False
+    named = [item.get("test") if isinstance(item, dict) else None for found in lists for item in found] + unsteady
+    return all(isinstance(test, str) and test in expected for test in named)
+
+
 def unaccounted(report, expected):
     """What is wrong with a leg's account of its tests, or None: a result for each of `expected` and no other test."""
     ran = report.get("ran")
-    gone = {item["test"] for item in entries(report, "gone") if shaped(TEST, item.get("test"))}
+    gone = {item["test"] for item in entries(report, "gone")}
     ran = {test for test in ran if isinstance(test, str)} if isinstance(ran, list) else set()
     if left := len(expected - ran - gone):
         return f"{left} of {len(expected)} tests have no result"
@@ -79,32 +88,25 @@ def collect(reports, expected):
     `expected` is expected_legs()."""
     out = {"failed": {}, "stale": {}, "unsteady": set(), "missing": [], "passed": 0, "known": 0}
     seen = set()
-    withheld = 0
     for report in reports:
         shard = shaped(SHARD, report.get("shard")) if isinstance(report, dict) else None
         if shard not in expected or shard in seen:
             out["missing"].append("a report that is not one of this run's jobs, or a second one of the same job")
             continue
         seen.add(shard)
+        if not names_only(report, expected[shard]):
+            out["missing"].append(f"`{shard}`: its report is unreadable or names a test that isn't this job's")
+            continue
         if wrong := unaccounted(report, expected[shard]):
             out["missing"].append(f"`{shard}`: {wrong}")
         for item in entries(report, "failed"):
-            if test := shaped(TEST, item.get("test")):
-                out["failed"][test] = (shaped(PANIC, item.get("panic")), shaped(ENDED, item.get("ended")))
-            else:
-                withheld += 1
+            out["failed"][item["test"]] = (shaped(PANIC, item.get("panic")), shaped(ENDED, item.get("ended")))
         for key, what in (("passes_now", "passes now"), ("gone", "no longer exists")):
             for item in entries(report, key):
-                if test := shaped(TEST, item.get("test")):
-                    out["stale"][test] = (what, shaped(POLICY, item.get("policy")))
-                else:
-                    withheld += 1
-        unsteady = report.get("unsteady")
-        out["unsteady"] |= {test for test in unsteady if shaped(TEST, test)} if isinstance(unsteady, list) else set()
+                out["stale"][item["test"]] = (what, shaped(POLICY, item.get("policy")))
+        out["unsteady"] |= set(report.get("unsteady", []))
         out["passed"] += count(report.get("passed"))
         out["known"] += count(report.get("known"))
-    if withheld:
-        out["missing"].append(f"{withheld} red tests whose names are withheld: see the run")
     out["missing"] += [f"`{shard}` left no report: see the run" for shard in expected if shard not in seen]
     return out
 

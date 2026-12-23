@@ -27,7 +27,7 @@ def leg(number, count=2, **fields):
     """A leg's report: every test of the leg ran, those not in `fields` passed."""
     tests = sorted(EXPECTED.get(f"horizon-client#{number}of{count}", {"x::y"}))
     red = len(fields.get("failed", [])) + len(fields.get("passes_now", []))
-    gone = {item["test"] for item in fields.get("gone", [])}
+    gone = [item["test"] for item in fields.get("gone", [])]
     ran = [test for test in tests if test not in gone]
     return {"shard": f"horizon-client#{number}of{count}", "tests": len(tests), "complete": True, "failed": [],
             "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": len(ran) - red, "ran": ran,
@@ -81,13 +81,23 @@ class CollectTests(unittest.TestCase):
 
     def test_only_names_locations_and_numbers_reach_the_issue(self):
         bad = "the game's | own text\n@someone"
-        found = result(leg(1, failed=[failure("a::b", panic=bad, ended=bad), failure(bad)], passed=bad,
-                           gone=[{"test": "a::c", "policy": bad}], unsteady=[bad, 3]), leg(2), {"shard": bad}, [bad])
+        found = result(leg(1, failed=[failure("a::b", panic=bad, ended=bad)], passed=bad,
+                           gone=[{"test": "a::c", "policy": bad}]), leg(2), {"shard": bad}, [bad])
         text = summary.body(found, COMMIT, RUN, DAY)
         self.assertNotIn("own text", text)
         self.assertNotIn("@someone", text)
         self.assertIn("| `a::b` | not reported |", text)
-        self.assertIn("1 red tests whose names are withheld", text)
+
+    def test_a_report_naming_a_test_that_is_not_its_legs_is_not_used(self):
+        # `b::a` is a row, but the other leg's; `a::secret` has a test name's shape and no row.
+        for name in ("a::secret", "b::a", None, ["a::b"]):
+            for lists in ({"failed": [failure("a::b"), failure(name)]}, {"passes_now": [{"test": name}]},
+                          {"gone": [{"test": name}]}, {"unsteady": [name]}):
+                with self.subTest(name=name, lists=lists):
+                    found = result(leg(1, **lists), leg(2))
+                    self.assertEqual((found["failed"], found["stale"], found["unsteady"]), ({}, {}, set()))
+                    self.assertEqual(len(found["missing"]), 1)
+                    self.assertNotIn("a::secret", summary.body(found, COMMIT, RUN, DAY))
 
 
 class PlanTests(unittest.TestCase):
