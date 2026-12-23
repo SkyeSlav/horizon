@@ -3001,20 +3001,25 @@ impl Game<'_> {
         }
     }
 
-    /// What every kept stand draw was made from, besides the stand itself.
-    fn stand_epoch(&self) -> StandEpoch {
+    /// Lets go of kept draws no frame will push again: all of them without the
+    /// GPU path, the removed stands' once they pile up.
+    pub(in crate::game) fn prune_stand_draws(&self) {
         let mut draws = self.stand_draws.borrow_mut();
-        if draws.len() > self.armor_stands.len() * 2 + 16 {
+        if !self.skinning() || self.armor_stands.is_empty() {
+            *draws = Default::default();
+        } else if draws.len() > self.armor_stands.len() * 2 + 16 {
             let ids: HashSet<u32> = self.armor_stands.iter().map(|a| a.id).collect();
             draws.retain(|id, _| ids.contains(id));
         }
-        let sprites = &self.gui.atlas.sprites;
+    }
+
+    /// What every kept stand draw was made from, besides the stand itself.
+    fn stand_epoch(&self) -> StandEpoch {
         StandEpoch {
             assets: self.armor_stand_assets.generation,
-            sprites: sprites.len(),
-            wood: sprites
-                .get("entity/armorstand/armorstand")
-                .map_or([0; 4], |r| [r.u0, r.v0, r.u1, r.v1].map(f32::to_bits)),
+            atlas: self.gui.atlas.revision,
+            sprites: self.gui.atlas.sprites.len(),
+            trims: self.trim_slots.generation,
             items: std::ptr::from_ref(self.res.items()) as usize,
             cit: self
                 .pack
@@ -3301,8 +3306,9 @@ pub(in crate::game) struct StandDraw {
 #[derive(Clone, Copy, PartialEq)]
 struct StandEpoch {
     assets: u64,
+    atlas: u64,
     sprites: usize,
-    wood: [u32; 4],
+    trims: u64,
     items: usize,
     cit: usize,
     models: u32,

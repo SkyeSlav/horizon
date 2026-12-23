@@ -6919,6 +6919,7 @@ impl Game<'_> {
     /// opened must not inherit them, nor save them as its own.
     pub(super) fn clear_entities(&mut self) {
         self.clear_pending_mob_actions();
+        self.stand_draws.get_mut().clear();
         self.mobs.clear();
         self.last_hurt_by_player.clear();
         self.dropped.clear();
