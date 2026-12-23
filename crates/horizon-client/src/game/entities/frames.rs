@@ -297,15 +297,12 @@ fn gpu_frame_axis(normal: [i8; 4]) -> Option<u32> {
 impl Game<'_> {
     /// Draws a frame's model at `origin` from its copy on the GPU: the same vertices the CPU
     /// would push. `None`, with nothing drawn, when a face is not along an axis.
-    #[allow(clippy::too_many_arguments)]
     fn skin_frame_model(
         &self,
         stored: &mut Option<StoredFrame>,
         quads: &[PreparedFrameQuad],
         backing_opaque: bool,
-        origin: glam::Vec3,
-        layer: u32,
-        light: u32,
+        (origin, layer, light): (glam::Vec3, u32, u32),
     ) -> crate::game::creatures::Skinned {
         use horizon_client::gfx::entity_skin::{SkinJob, SkinPart, SkinVertex};
         let mut models = self.skin_models.borrow_mut();
@@ -1304,9 +1301,7 @@ impl Game<'_> {
                             &mut stored[variant][facing_idx][usize::from(backing_opaque)],
                             quads,
                             backing_opaque,
-                            origin.as_vec3(),
-                            layer,
-                            frame_packed,
+                            (origin.as_vec3(), layer, frame_packed),
                         )
                     })
                     .flatten();
