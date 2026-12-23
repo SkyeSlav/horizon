@@ -1180,8 +1180,9 @@ IMPL_BLOCK = re.compile(r"^impl\b([^{;]*)\{\n(.*?)^\}", re.MULTILINE | re.DOTALL
 
 
 def moved_methods(failing, root):
-    """The internals.txt lines that would keep `failing`'s methods which now stand in an `impl` in another module of
-    their crate. The game crate's are named by their own module, so they have none."""
+    """The internals.txt lines that may keep `failing`'s methods: a module right below the type's has an `impl` with a
+    method of that name, takes its names from there and has no type of that name itself. The game crate's methods are
+    listed under their own module, so they have none."""
     wanted = {}
     # A type that is gone itself has no path left to list its methods under.
     gone = {path.partition("<")[0] for path, kind, _ in failing if kind != "method"}
@@ -1196,9 +1197,13 @@ def moved_methods(failing, root):
         for file in source.rglob("*.rs"):
             parts = file.relative_to(source).with_suffix("").parts
             module = "::".join((crate, *(parts[:-1] if parts[-1] in ("lib", "mod") else parts))) + "::"
-            for header, body in IMPL_BLOCK.findall(file.read_text(encoding="utf-8")):
+            text = file.read_text(encoding="utf-8")
+            if not re.search(r"^use super::\*;", text, re.MULTILINE):
+                continue
+            for header, body in IMPL_BLOCK.findall(text):
                 for home, owner, name in methods:
-                    if (module != home and not re.search(r"\bfor\b", header)
+                    if (module.rpartition("::")[0].rpartition("::")[0] + "::" == home
+                            and not re.search(rf"\b(?:struct|enum|union|type) {owner}\b", text) and not re.search(r"\bfor\b", header)
                             and re.search(rf"(?:^|[\s>:]){owner}\b", header)
                             and re.search(rf"^    (?:\w+(?:\([^)]*\))? )*fn {name}\b", body, re.MULTILINE)):
                         lines.add(module + owner)
@@ -1360,8 +1365,8 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
                   "(`path  #issue`).")
             moved = moved_methods(failing, head_root or ROOT)
             if moved:
-                print(f"Methods of these types only moved to another module: do not list them as removed, add to "
-                      f"{DECLARED}\n  " + "\n  ".join(moved))
+                print(f"If the methods only moved to a file of their own, do not list them as removed: this may keep "
+                      f"them, in {DECLARED}\n  " + "\n  ".join(moved))
         if ambiguous:
             print("A path a native mod could declare without a kind now has several kinds (E_INTERNAL_AMBIGUOUS): "
                   "give the new member another name.")
