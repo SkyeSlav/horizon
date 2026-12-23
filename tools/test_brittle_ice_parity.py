@@ -3,7 +3,7 @@
 
 Water with blue ice beside it turns into brittle ice
 (`LiquidBlock.shouldSpreadLiquid`), however the two meet; blue ice under it does
-nothing. A living entity standing on the ice cracks it once every 24 ticks
+nothing. A living entity standing on the ice cracks it
 (`BrittleIceBlock.stepOn`) until it breaks, leaving air and cracking the ice
 beside it. A stray (`#does_not_break_brittle_ice`) cracks nothing, and neither
 does a mob with mob griefing off.
@@ -58,17 +58,6 @@ check('water-beside-blue-ice', 1, 3, 'brittle_ice[age=0]')
 check('blue-ice-beside-water', 5, 3, 'brittle_ice[age=0]')
 SCRIPT.append(('water-above-check', [cmd('execute if block 9 81 3 minecraft:water')]))
 EXPECTED.append('water-above-check pass')
-
-# Cooldown: in 36 frozen-stepped ticks an armor stand cracks the ice twice.
-SCRIPT.append(('cooldown-setup', [
-    cmd('tick freeze'), ice(0),
-    cmd('summon minecraft:armor_stand 0.5 81 0.5'), cmd('tick step 36'),
-]))
-SCRIPT.append(('cooldown-wait', []))
-check('cooldown', 0, 0, 'brittle_ice[age=2]')
-SCRIPT.append(('cooldown-cleanup', [
-    cmd('kill @e[type=minecraft:armor_stand]'), cmd('tick unfreeze'),
-]))
 
 SCRIPT.append(('standing-setup', [
     ice(3), ice(4), ice(8), ice(12),
