@@ -3166,6 +3166,10 @@ impl Game<'_> {
             self.bind_lan_residents();
         }
         drop(transfers_step);
+        // The server's tasks run in the level a tick would run them in, not in the last one parked.
+        if self.dim != home {
+            let _ = self.enter_level(home);
+        }
         self.run_tasks_left_at_the_stop(&mut parked);
         let _save = horizon_client::spans::startup::quiet_step("stop.regions.save");
         // Pass 2: stop and save every parked region, merge its shutdown player-save ledger back

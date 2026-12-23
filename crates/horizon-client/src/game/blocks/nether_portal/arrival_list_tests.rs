@@ -136,6 +136,29 @@ fn a_stop_keeps_the_arrivals_and_runs_the_tasks_still_queued() {
     });
 }
 
+/// The region a raid was sent to is gone, and the server stops with another level in place.
+#[test]
+#[ignore = "daily"]
+fn a_raid_still_queued_at_the_stop_goes_back_to_its_own_level() {
+    with_region(|server, _region, shared| {
+        let level = server.dim;
+        server.load_raids();
+        let raids = &mut server.raiding.raids;
+        raids.create_or_extend([8, 64, 8], 2, None, 1);
+        server.offer_level_owned(&shared);
+        assert!(server.raiding.raids.map.is_empty(), "sent to its region");
+        server.regions.tasks.merge_region(REGION, SERVER);
+
+        server.enter_level(Dim::Nether).unwrap();
+        server.stop_regions();
+        assert_eq!(server.dim, Dim::Nether);
+        assert!(server.raiding.raids.map.is_empty(), "a raid in the Nether");
+        server.enter_level(level).unwrap();
+        let raids = server.raiding.raids.map.values();
+        assert_eq!(raids.map(|r| r.center).collect::<Vec<_>>(), [[8, 64, 8]]);
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn arrivals_of_a_region_the_watchdog_lets_go_land_once_though_it_wakes_up() {

@@ -1408,7 +1408,8 @@ until it does so.
 **When a region fails.** A watchdog looks after each region alone. A region whose tick panics, or runs for longer
 than a minute (`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected unsaved (their files stay as
 the last save left them), its part of the level is freed, and its chunks and entities are read again from disk by
-whoever needs them next, so what changed there since the last save is lost. A raid it held goes on in the server
+whoever needs them next, so what changed there since the last save is lost. An entity that left the region through a
+portal since that save still arrives, so it can be there twice: where the save had it and where it went. A raid it held goes on in the server
 thread's game as the region last told it at the end of a tick (and in the region that owns its centre when one
 does); the End's fight it held is read again from its file, so its progress since the last save is lost. The other regions tick on, and the log names the region and why.
 
