@@ -66,6 +66,9 @@ SCRIPT.append(('standing-setup', [
     cmd(f'summon minecraft:stray 12.5 81 0.5 {{{STILL}}}'),
 ]))
 wait('standing')
+# Not compared: says what vanilla saw when a case below does not happen.
+SCRIPT.append(('standing-state', [cmd('data get entity @e[type=minecraft:husk,limit=1]')]
+               + [cmd(f'execute if block 8 80 0 minecraft:brittle_ice[age={age}]') for age in range(4)]))
 check('stand-breaks', 3, 0, 'air')
 check('stand-neighbour', 4, 0, 'brittle_ice[age=1]')
 check('husk-breaks', 8, 0, 'air')
@@ -98,7 +101,8 @@ def shown(lines):
 
 def check_vanilla(native, all_lines):
     if native != EXPECTED:
-        return f'vanilla did not exercise the intended cases: {native!r}'
+        state = [l[:900] for l in all_lines if 'standing-s' in l and ' chat ' in l]
+        return f'vanilla did not exercise the intended cases: {native!r}\n' + '\n'.join(state)
     return None
 
 
