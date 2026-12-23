@@ -126,7 +126,8 @@ class CompareTests(unittest.TestCase):
 
     def test_a_method_moved_to_another_module_names_the_line_that_keeps_it(self):
         method = lambda path: (f"horizon_x::a::{path}", "method", "01", {})
-        base = internals(method("Thing<'_>::moved"), method("Thing<'_>::gone"), method("Other::moved"))
+        base = internals(method("Thing<'_>::moved"), method("Thing<'_>::gone"), method("Other::moved"),
+                         ("horizon_x::a::Left", "struct", "01", {}), method("Left::moved"))
         with tempfile.TemporaryDirectory() as root:
             source, declared = Path(root, "crates/horizon-x/src/a"), Path(root, gate.DECLARED)
             source.mkdir(parents=True)
@@ -134,6 +135,7 @@ class CompareTests(unittest.TestCase):
             source.with_suffix(".rs").write_text("pub struct Thing<'a>(&'a u8);\nmod part;\n", encoding="utf-8")
             Path(source, "part.rs").write_text(
                 "impl<'a> Thing<'a> {\n    pub(super) fn moved(&self) {}\n}\n"
+                "pub struct Left;\nimpl Left {\n    fn moved(&self) {}\n}\n"
                 "impl From<Other> for Thing<'_> {\n    fn gone(&self) {}\n}\n", encoding="utf-8")
             line = "horizon_x::a::part::Thing"
             for listed, named in (("", True), (line + "\n", False)):
@@ -144,6 +146,7 @@ class CompareTests(unittest.TestCase):
                     self.assertEqual(status, 1)
                     self.assertEqual(f"add to {gate.DECLARED}\n  {line}\n" in text, named, text)
                     self.assertNotIn("part::Other", text)
+                    self.assertNotIn("part::Left", text)
 
     def test_a_listed_internals_removal_passes(self):
         for allow_added in (False, True):

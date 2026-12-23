@@ -1183,9 +1183,12 @@ def moved_methods(failing, root):
     """The internals.txt lines that would keep `failing`'s methods which now stand in an `impl` in another module of
     their crate. The game crate's are named by their own module, so they have none."""
     wanted = {}
+    # A type that is gone itself has no path left to list its methods under.
+    gone = {path.partition("<")[0] for path, kind, _ in failing if kind != "method"}
     for path, kind, _ in failing:
         match = MEMBER.fullmatch(path)
-        if kind == "method" and match and match.group(2) != "horizon_client":
+        if (kind == "method" and match and match.group(2) != "horizon_client"
+                and match.group(1) + match.group(3) not in gone):
             wanted.setdefault(match.group(2), []).append((match.group(1), match.group(3), match.group(4)))
     lines = set()
     for crate, methods in wanted.items():
