@@ -134,9 +134,13 @@ class CompareTests(unittest.TestCase):
             declared.parent.mkdir(parents=True)
             source.with_suffix(".rs").write_text("pub struct Thing<'a>(&'a u8);\nmod part;\n", encoding="utf-8")
             Path(source, "part.rs").write_text(
-                "impl<'a> Thing<'a> {\n    pub(super) fn moved(&self) {}\n}\n"
+                "use super::*;\nimpl<'a> Thing<'a> {\n    pub(super) fn moved(&self) {}\n}\n"
                 "pub struct Left;\nimpl Left {\n    fn moved(&self) {}\n}\n"
                 "impl From<Other> for Thing<'_> {\n    fn gone(&self) {}\n}\n", encoding="utf-8")
+            # A type of the same name, in a module beside and in one below.
+            own = "use super::*;\npub struct Thing;\nimpl Thing {\n    fn moved(&self) {}\n}\n"
+            Path(source, "own.rs").write_text(own, encoding="utf-8")
+            Path(source.parent, "b.rs").write_text(own.replace("pub struct Thing;", ""), encoding="utf-8")
             line = "horizon_x::a::part::Thing"
             for listed, named in (("", True), (line + "\n", False)):
                 with self.subTest(listed=listed):
@@ -144,7 +148,9 @@ class CompareTests(unittest.TestCase):
                     status, text = self.run_compare({"internals.json": base}, {"internals.json": internals()},
                                                     allow_added=True, head_root=root)
                     self.assertEqual(status, 1)
-                    self.assertEqual(f"add to {gate.DECLARED}\n  {line}\n" in text, named, text)
+                    self.assertEqual(f"them, in {gate.DECLARED}\n  {line}\n" in text, named, text)
+                    self.assertNotIn("own::Thing", text)
+                    self.assertNotIn("b::Thing", text)
                     self.assertNotIn("part::Other", text)
                     self.assertNotIn("part::Left", text)
 
