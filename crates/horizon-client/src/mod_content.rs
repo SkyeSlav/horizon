@@ -1436,6 +1436,7 @@ impl Plan<'_> {
 }
 
 mod block_rules;
+mod data_repair;
 /// Content entity rows preserve template numbers and carry sound selections.
 mod entity_sounds;
 mod light_rows;
@@ -4120,6 +4121,7 @@ pub fn resolved_resources(
             }
         }
     }
+    data_repair::repair(&mut changes);
     let mut assets_base = base_source.clone();
     if prepared != base {
         // Held before the first read: a prune in another game can't retire it meanwhile.

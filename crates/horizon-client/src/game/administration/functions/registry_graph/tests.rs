@@ -367,8 +367,12 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
     );
     let low = DataPack::builtin(&dir.join("low"));
     let high = DataPack::builtin(&dir.join("high"));
-    let check =
-        |packs: &[&DataPack]| check(packs, Registries::default(), &LoadConditions::default());
+    let mod_data = ModData {
+        source: &ResourceSource::default(),
+        root: &dir,
+    };
+    let conditions = LoadConditions::default();
+    let check = |packs: &[&DataPack]| check(packs, Registries::default(), &conditions, &mod_data);
     assert!(check(&[&low, &high]).is_ok());
     assert!(check(&[&high, &low]).is_err());
     write(
@@ -385,4 +389,62 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
             .any(|line| line.contains("p:missing"))
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A content mod's bad files are left out, with what only they made valid, and the rest of the mod
+/// stays. The same files in a world's pack refuse the load.
+#[test]
+fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
+    use horizon_assets::resource_source::Resource;
+    let vanilla = tempfile::tempdir().unwrap();
+    let truth = r#"{"type":"minecraft:all_of","terms":[]}"#;
+    let replaced = vanilla.path().join("data/minecraft/predicate/replaced.json");
+    std::fs::create_dir_all(replaced.parent().unwrap()).unwrap();
+    std::fs::write(&replaced, truth).unwrap();
+    let files = [
+        ("p/predicate/good", truth),
+        ("p/predicate/no_type", r#"{"terms":[]}"#),
+        ("p/predicate/unbound", r#"{"type":"inverted","term":"p:no_type"}"#),
+        ("p/predicate/loop", r#"{"type":"inverted","term":"p:loop"}"#),
+        ("p/tags/predicate/yes", r#"{"values":["p:good","p:missing"]}"#),
+        ("p/loot_table/no_rolls", r#"{"pools":[{"entries":[]}]}"#),
+        ("minecraft/predicate/replaced", "[]"),
+    ];
+    let source = ResourceSource::indexed(
+        files
+            .map(|(name, text)| {
+                let file = Resource::bytes(text.into()).owned_by("doors".into());
+                (format!("data/{name}.json"), file)
+            })
+            .into(),
+    );
+    let mod_data = ModData {
+        source: &source,
+        root: vanilla.path(),
+    };
+    let check = |id: &str| {
+        let pack = DataPack::from_source(id.into(), source.clone());
+        check(
+            &[&pack],
+            Registries::default(),
+            &LoadConditions::default(),
+            &mod_data,
+        )
+    };
+    let (_, skipped) = check("vanilla").unwrap();
+    let mut predicates = BTreeMap::from(
+        ["p:good", "p:no_type", "p:loop", "p:unbound", "minecraft:replaced"]
+            .map(|id| (id.to_owned(), Value::Null)),
+    );
+    skipped.restore("predicate", &mut predicates);
+    let truth = serde_json::from_str(truth).unwrap();
+    assert_eq!(
+        predicates,
+        BTreeMap::from([
+            ("p:good".to_owned(), Value::Null),
+            ("minecraft:replaced".to_owned(), truth),
+        ])
+    );
+    assert!(skipped.contains("loot_table/p:no_rolls"));
+    assert!(check("world").is_err());
 }

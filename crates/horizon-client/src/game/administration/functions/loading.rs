@@ -32,9 +32,14 @@ impl PackStack {
     ) -> Result<(), ReloadStageError> {
         let packs = self.selected_packs();
         let (registries, mut errors) = game.check_slot_sources(store);
-        match registry_graph::check(&packs, registries, conditions) {
-            Ok(tags) => {
+        let mod_data = registry_graph::ModData {
+            source: self.content.source(),
+            root,
+        };
+        match registry_graph::check(&packs, registries, conditions, &mod_data) {
+            Ok((tags, skipped)) => {
                 self.tags.get_or_init(|| tags);
+                self.skipped_files.get_or_init(|| skipped);
             }
             Err(error) => {
                 report_failure(&error);

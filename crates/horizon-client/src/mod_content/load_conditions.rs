@@ -272,7 +272,16 @@ pub fn build_with_conditions(
                     ));
                     continue;
                 }
-                // A terrain file that is not JSON is reported below.
+                // A broken file never stops the world its mod is in. A terrain file or tag that
+                // is not JSON is reported below.
+                if !is_tag
+                    && (!terrain || carver.is_some())
+                    && let Err(e) = serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                {
+                    warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                    left_out_carvers.extend(carver.map(|(_, id)| id));
+                    continue;
+                }
                 let conditional = terrain
                     && serde_json::from_slice::<J>(&bytes)
                         .is_ok_and(|doc| doc.get("neoforge:conditions").is_some());
@@ -289,10 +298,16 @@ pub fn build_with_conditions(
                     }
                 }
                 if is_tag {
-                    let doc: J =
-                        serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+                    let doc: J = match serde_json::from_slice(&bytes) {
+                        Ok(doc) => doc,
+                        Err(e) => {
+                            warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                            continue;
+                        }
+                    };
                     let Some(J::Arr(values)) = doc.get("values") else {
-                        return Err(format!("{}: {file}: no values", m.id).into());
+                        warnings.push(format!("mod {}: {file}: left out: no values", m.id));
+                        continue;
                     };
                     let replace = doc.get("replace") == Some(&J::Bool(true));
                     let ns = file.split('/').nth(1).unwrap_or_default();
