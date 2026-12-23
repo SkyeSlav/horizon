@@ -1,18 +1,73 @@
 //! Entities of a chunk's stored record that are somewhere else now, taken out of it one by one: a vehicle and its
 //! riders are one tree there, and only some of them may have moved on.
-use super::{Tag, entity_nbt};
+use super::{ChunkKey, Tag, collect_tag_uuids, entity_nbt};
+use horizon_client::Result;
 use horizon_client::fast_hash::FxHashSet;
+use std::collections::{HashMap, HashSet};
 
-/// The `stored` entities that are none of `elsewhere`, each UUID once: `elsewhere` then has theirs too.
+type Uuids = FxHashSet<[i32; 4]>;
+
+/// Adds to each of `chunks` that is `unheld` what else its stored record holds, `read` gives, and nobody in any of
+/// `chunks` is. The chunks whose record does not read are dropped from `chunks` and returned.
+///
+/// `skipped` says that a chunk will not be written although it is in `chunks`: whoever is only there stays in the
+/// record that has them, as does whoever this save doesn't know to be anywhere.
+pub(super) fn merge(
+    chunks: &mut Vec<(ChunkKey, Vec<Tag>)>,
+    unheld: &HashSet<ChunkKey>,
+    mut read: impl FnMut(ChunkKey) -> Result<Vec<Tag>>,
+    skipped: impl Fn(ChunkKey) -> bool,
+) -> Vec<ChunkKey> {
+    let mut stored: HashMap<ChunkKey, Vec<Tag>> = HashMap::new();
+    let mut unread = Vec::new();
+    for &(key, _) in chunks.iter().filter(|(key, _)| unheld.contains(key)) {
+        match read(key) {
+            Ok(record) if record.is_empty() => {}
+            Ok(record) => {
+                stored.insert(key, record);
+            }
+            Err(e) => {
+                log::warn!(
+                    "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
+                    key.0,
+                    key.1
+                );
+                unread.push(key);
+            }
+        }
+    }
+    chunks.retain(|(key, _)| !unread.contains(key));
+    if stored.is_empty() {
+        return unread;
+    }
+    let mut written = Uuids::default();
+    for (_, tags) in chunks.iter().filter(|(key, _)| !skipped(*key)) {
+        for tag in tags {
+            collect_tag_uuids(tag, &mut written);
+        }
+    }
+    for (key, tags) in chunks {
+        if let Some(record) = stored.remove(key) {
+            let mut merged = without(record, &written);
+            merged.append(tags);
+            *tags = merged;
+        }
+    }
+    unread
+}
+
+/// The `stored` entities that are none of `elsewhere`, each UUID once.
 ///
 /// Whoever rode an entity that is taken out stays, as an entity of its own with its own riders: vanilla saves a
 /// rider's `Pos` in the world, not on its vehicle, and a vehicle that goes away only makes its riders get off
 /// (`Entity.setRemoved`). An entity whose UUID does not read is kept.
-pub(super) fn without(stored: Vec<Tag>, elsewhere: &mut FxHashSet<[i32; 4]>) -> Vec<Tag> {
+fn without(stored: Vec<Tag>, elsewhere: &Uuids) -> Vec<Tag> {
+    let mut seen = Uuids::default();
+    let mut stays = |uuid| !elsewhere.contains(&uuid) && seen.insert(uuid);
     let mut out = Vec::with_capacity(stored.len());
     for tree in stored {
         let mut got_off = Vec::new();
-        out.extend(rest_of(tree, elsewhere, &mut got_off));
+        out.extend(rest_of(tree, &mut stays, &mut got_off));
         out.append(&mut got_off);
     }
     out
@@ -21,19 +76,19 @@ pub(super) fn without(stored: Vec<Tag>, elsewhere: &mut FxHashSet<[i32; 4]>) -> 
 /// What is left of `tree` with its root, if that stays. The riders of those who do not are added to `got_off`.
 fn rest_of(
     mut tree: Tag,
-    elsewhere: &mut FxHashSet<[i32; 4]>,
+    stays: &mut impl FnMut([i32; 4]) -> bool,
     got_off: &mut Vec<Tag>,
 ) -> Option<Tag> {
-    let stays = entity_nbt::uuid(&tree).is_none_or(|uuid| elsewhere.insert(uuid));
+    let kept = entity_nbt::uuid(&tree).is_none_or(&mut *stays);
     if let Tag::Compound(c) = &mut tree
         && let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into())
         && !riders.is_empty()
     {
         let mut rest = Vec::with_capacity(riders.len());
         for rider in std::mem::take(riders) {
-            rest.extend(rest_of(rider, elsewhere, got_off));
+            rest.extend(rest_of(rider, stays, got_off));
         }
-        if !stays {
+        if !kept {
             got_off.append(&mut rest);
         } else if rest.is_empty() {
             c.remove(&"Passengers".into());
@@ -41,7 +96,7 @@ fn rest_of(
             *riders = rest;
         }
     }
-    stays.then_some(tree)
+    kept.then_some(tree)
 }
 
 #[cfg(test)]
@@ -74,10 +129,7 @@ mod tests {
     }
 
     fn record_without(elsewhere: &[i32]) -> Vec<Tag> {
-        without(
-            record(),
-            &mut elsewhere.iter().map(|&n| [0, 0, 0, n]).collect(),
-        )
+        without(record(), &elsewhere.iter().map(|&n| [0, 0, 0, n]).collect())
     }
 
     #[test]
@@ -112,13 +164,79 @@ mod tests {
         let mut no_uuid = record();
         no_uuid.push(Tag::compound([("kept", Tag::Int(1))]));
         no_uuid.push(Tag::compound([("Passengers", Tag::List(vec![]))]));
-        assert_eq!(without(no_uuid.clone(), &mut FxHashSet::default()), no_uuid);
+        assert_eq!(without(no_uuid.clone(), &Uuids::default()), no_uuid);
     }
 
     #[test]
     fn a_uuid_is_in_the_record_once() {
         let mut twice = record();
         twice.push(entity(ZOMBIE, vec![]));
-        assert_eq!(without(twice, &mut FxHashSet::default()), record());
+        assert_eq!(without(twice, &Uuids::default()), record());
+    }
+
+    const A: ChunkKey = (0, 0);
+    const B: ChunkKey = (9, 0);
+
+    /// Saves `live` over `stored`, where the record of a chunk of `broken` does not read: what is in the save then.
+    /// B is a chunk the level holds when `b_held`.
+    fn saved(
+        stored: &[(ChunkKey, Vec<Tag>)],
+        live: &[(ChunkKey, Vec<Tag>)],
+        broken: Option<ChunkKey>,
+        b_held: bool,
+    ) -> HashMap<ChunkKey, Vec<Tag>> {
+        let mut disk: HashMap<_, _> = stored.iter().cloned().collect();
+        let mut chunks = live.to_vec();
+        let unheld = if b_held {
+            HashSet::from([A])
+        } else {
+            HashSet::from([A, B])
+        };
+        merge(
+            &mut chunks,
+            &unheld,
+            |key| {
+                if broken == Some(key) {
+                    return Err("unreadable".into());
+                }
+                Ok(disk.get(&key).cloned().unwrap_or_default())
+            },
+            |key| broken == Some(key),
+        );
+        disk.extend(chunks.into_iter().filter(|(key, _)| broken != Some(*key)));
+        disk
+    }
+
+    /// The zombie on the horse in A; one of them is back in A at the stop, the other one in B.
+    #[test]
+    fn whoever_is_written_in_another_chunk_leaves_the_record_too() {
+        let ridden = vec![
+            entity(COW, vec![]),
+            entity(HORSE, vec![entity(ZOMBIE, vec![])]),
+        ];
+        for b_held in [false, true] {
+            for (back, away) in [(HORSE, ZOMBIE), (ZOMBIE, HORSE)] {
+                let live = [
+                    (A, vec![entity(back, vec![])]),
+                    (B, vec![entity(away, vec![])]),
+                ];
+                let disk = saved(&[(A, ridden.clone())], &live, None, b_held);
+                assert_eq!(disk[&A], [COW, back].map(|n| entity(n, vec![])));
+                assert_eq!(disk[&B], [entity(away, vec![])]);
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_is_in_a_chunk_that_is_not_written_stays_in_the_record() {
+        let ridden = vec![entity(HORSE, vec![entity(ZOMBIE, vec![])])];
+        let live = [
+            (A, vec![entity(HORSE, vec![])]),
+            (B, vec![entity(ZOMBIE, vec![])]),
+        ];
+        for b_held in [false, true] {
+            let disk = saved(&[(A, ridden.clone())], &live, Some(B), b_held);
+            assert_eq!(disk[&A], [ZOMBIE, HORSE].map(|n| entity(n, vec![])));
+        }
     }
 }

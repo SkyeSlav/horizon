@@ -2671,41 +2671,16 @@ impl Game<'_> {
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
             // entities into non-empty unheld chunks.
             chunks.retain(|(key, tags)| !extra_unheld.contains(key) || !tags.is_empty());
-            for (key, tags) in &mut chunks {
-                if !extra_unheld.contains(key) {
-                    continue;
-                }
-                let existing = match self.save.try_load_entities(key.0, key.1) {
-                    Ok(existing) => existing,
-                    Err(e) => {
-                        log::warn!(
-                            "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
-                            key.0,
-                            key.1
-                        );
-                        limbo_read_failures.push(*key);
-                        continue;
-                    }
-                };
-                if existing.is_empty() {
-                    continue;
-                }
-                let mut written_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> =
-                    horizon_client::fast_hash::FxHashSet::default();
-                for tag in tags.iter() {
-                    collect_tag_uuids(tag, &mut written_uuids);
-                }
-                let mut merged = stored_tree::without(existing, &mut written_uuids);
-                merged.append(tags);
-                *tags = merged;
-            }
-            if !limbo_read_failures.is_empty() {
-                // Keep the stored record on disk protected (`try_load_entities` recorded the read
-                // failure) and drop the failed limbo chunks from this write batch; healthy chunks
-                // still save below before returning an error for the unpersisted limbo chunks.
-                chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
-                written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
-            }
+            // A chunk whose record does not read keeps it (`try_load_entities` noted the failure)
+            // and is dropped from this batch; healthy chunks still save below before returning an
+            // error for the unpersisted limbo chunks.
+            limbo_read_failures = stored_tree::merge(
+                &mut chunks,
+                &extra_unheld,
+                |(x, z)| self.save.try_load_entities(x, z),
+                |(x, z)| self.save.keeps_unread_entities(x, z),
+            );
+            written_ids.retain(|_, root_chunk| !limbo_read_failures.contains(root_chunk));
         }
         if regions_active {
             let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
