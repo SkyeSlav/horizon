@@ -37,6 +37,17 @@ server change lose their command, dialog and custom clicks; links, copying and
 hover text stay. The hook is not asked about a
 mod's own `clear_chat`.
 
+### Fabric's chat events
+
+A chat mod ported from Fabric uses two hooks. Each both changes `message` and, with `Flow::Cancel`, keeps the line
+from being sent or shown, so an `ALLOW` and a `MODIFY` listener become one:
+
+| Fabric | Horizon |
+|---|---|
+| `ClientSendMessageEvents.ALLOW_CHAT`, `MODIFY_CHAT` | `client_chat`; `original_message` is the text as typed. Only chat typed on the chat screen, not commands. |
+| `ClientReceiveMessageEvents.ALLOW_CHAT` | `client_chat_received` with `system` false; `sender`, `chat_type` and `player_message` say who sent what |
+| `ClientReceiveMessageEvents.ALLOW_GAME`, `MODIFY_GAME` | `client_chat_received` with `system` true; `overlay` is true for the action bar |
+
 ### Client chat history
 
 Implement `Hooks::chat_history_capacity` to extend the local chat's history. The
@@ -269,9 +280,9 @@ Four calls change what one player's client shows and nothing on the server; each
 gives it back to the player; `StaleEntity`); `player.set_profile_name(host, Some(name))` sets the name
 the other clients' player list gives the player, 1 to 16 printable ASCII characters (`InvalidName`), which
 shows once the player is sent again with `player.refresh(host)`, while chat, commands and scoreboards keep the real
-name; `player.set_display_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
-number of `target`'s score in the objective shown in `slot` (`list`, `sidebar`, `below_name`; `NoObjective`,
-`EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
+name; `player.set_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
+number of `target`'s score in the objective shown in `slot` (`DisplaySlot::List`, `Sidebar`, `BelowName` or
+`TeamSidebar(colour)`; `NoObjective`, `EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
 `player.show_block_entity(host, pos, state, nbt)` is `show_block` with a block entity's data for the
 client to draw (a sign's text, a banner, a skull), refusing `NoBlockEntity` for a state without one.
 
