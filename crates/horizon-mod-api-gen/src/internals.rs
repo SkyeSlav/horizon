@@ -216,6 +216,16 @@ struct Pass {
     /// lower-crate shape the wasm internals table walks (arismoko/horizon#589 W).
     reaching: bool,
     discovery: bool,
+    /// Declared lines that name another module's type: that module's inherent `impl`s of it.
+    extensions: Vec<Extension>,
+}
+
+/// The inherent `impl`s of `ident` in `module`, which another module of the crate declares.
+struct Extension {
+    file: usize,
+    module: String,
+    ident: String,
+    cfg: Vec<String>,
 }
 
 /// Crates whose types are the mod API's own: their fields stay private in every build.
@@ -352,6 +362,8 @@ struct Scope {
     names: BTreeSet<String>,
     imports: BTreeMap<String, Vec<String>>,
     globs: BTreeSet<String>,
+    /// An item macro may declare names this index can't see, which a glob import yields to.
+    macros: bool,
 }
 
 impl Scope {
@@ -406,6 +418,8 @@ struct Shapes {
     loaded: BTreeSet<String>,
     scopes: BTreeMap<String, Scope>,
     definitions: BTreeMap<String, Vec<Definition>>,
+    /// Set by [`Self::resolve`] where it had to guess: rustc might read the name otherwise.
+    doubt: bool,
 }
 
 impl Shapes {
@@ -443,6 +457,7 @@ impl Shapes {
             loaded: BTreeSet::new(),
             scopes: BTreeMap::new(),
             definitions: BTreeMap::new(),
+            doubt: false,
         })
     }
 
@@ -502,6 +517,15 @@ impl Shapes {
                         .entry(name)
                         .or_default()
                         .push(path);
+                    continue;
+                }
+                Item::Macro(value) if !test_only(&value.attrs) => {
+                    // The module walk reads a literal `include!`; `thread_local!` makes statics.
+                    let known = value.ident.is_some()
+                        || value.mac.path.is_ident("thread_local")
+                        || value.mac.path.is_ident("include")
+                            && syn::parse2::<syn::LitStr>(value.mac.tokens.clone()).is_ok();
+                    self.scopes.get_mut(module).expect("scope").macros |= !known;
                     continue;
                 }
                 _ => continue,
@@ -590,7 +614,10 @@ impl Shapes {
                 } else {
                     format!("{import}::{}", tail.join("::"))
                 };
-                for (path, _) in self.resolve(module, &path, seen)? {
+                let resolved = self.resolve(module, &path, seen)?;
+                // Another crate's name under one of several conditions, or one not found.
+                self.doubt |= resolved.is_empty();
+                for (path, _) in resolved {
                     found.insert(path, true);
                 }
             }
@@ -600,10 +627,10 @@ impl Shapes {
             self.load(first)?;
             return self.tail(first, tail, seen);
         }
-        let globs = self
+        let (globs, macros) = self
             .scopes
             .get(module)
-            .map(|scope| scope.globs.clone())
+            .map(|scope| (scope.globs.clone(), scope.macros))
             .unwrap_or_default();
         let mut found = BTreeMap::new();
         for glob in globs {
@@ -612,12 +639,89 @@ impl Shapes {
             }
         }
         if !found.is_empty() {
+            self.doubt |= macros;
             return Ok(found);
         }
         if module != krate {
-            return self.resolve(krate, path, seen);
+            let found = self.resolve(krate, path, seen)?;
+            self.doubt |= !found.is_empty();
+            return Ok(found);
         }
         Ok(found)
+    }
+
+    /// The struct or enum `path` names in `module`, by its declaration's path; `None` unless
+    /// exactly one can be meant.
+    fn declared_type(&mut self, module: &str, path: &str) -> Result<Option<String>, String> {
+        self.doubt = false;
+        let mut found = self
+            .resolve(module, path, &mut BTreeSet::new())?
+            .into_keys()
+            .filter(|path| self.definitions.contains_key(path));
+        let (declared, other) = (found.next(), found.next());
+        drop(found);
+        Ok(declared.filter(|path| {
+            other.is_none()
+                && !self.doubt
+                && self.definitions[path]
+                    .iter()
+                    .all(|d| matches!(d.item, Item::Struct(_) | Item::Enum(_)))
+        }))
+    }
+
+    /// `written`, a path of a signature in the module `from`, as the module `to` writes the same
+    /// thing: unchanged where both read it alike, else its full path. An error where it can't be
+    /// told: a wrong name is never listed.
+    fn rewritten(&mut self, from: &str, to: &str, written: &str) -> Result<String, String> {
+        self.doubt = false;
+        let here = self.resolve(from, written, &mut BTreeSet::new())?;
+        let doubt = self.doubt;
+        let there = self.resolve(to, written, &mut BTreeSet::new())?;
+        let unknown = || format!("cannot tell what {written} in {from} is in {to}");
+        if !here.is_empty() {
+            let mut paths = here.into_keys();
+            return match (paths.next(), paths.next()) {
+                (Some(path), None) if there.len() == 1 && there.contains_key(&path) => {
+                    Ok(written.to_owned())
+                }
+                (Some(path), None) if !doubt => Ok(path),
+                _ => Err(unknown()),
+            };
+        }
+        // Another crate's name, a prelude's or a macro's: compare the imports that bring it.
+        let (first, tail) = written.split_once("::").unwrap_or((written, ""));
+        let import = |module: &str| {
+            self.scopes
+                .get(module)
+                .and_then(|scope| scope.imports.get(first))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let (mine, theirs) = (import(from), import(to));
+        match &mine[..] {
+            _ if !there.is_empty() => Err(unknown()),
+            [] if theirs.is_empty() => Ok(written.to_owned()),
+            [] => {
+                let globs = self.scopes.get(from).map(|scope| scope.globs.clone());
+                for glob in globs.unwrap_or_default() {
+                    if self
+                        .resolve(from, &glob, &mut BTreeSet::new())?
+                        .contains_key(to)
+                    {
+                        return Ok(written.to_owned());
+                    }
+                }
+                Err(unknown())
+            }
+            _ if mine == theirs => Ok(written.to_owned()),
+            [path] if !path.starts_with("super::") && !path.starts_with("self::") => {
+                Ok(match tail {
+                    "" => path.clone(),
+                    tail => format!("{path}::{tail}"),
+                })
+            }
+            _ => Err(unknown()),
+        }
     }
 
     fn tail(
@@ -646,6 +750,75 @@ fn type_path(module: &str, ident: &syn::Ident, generics: &syn::Generics) -> Stri
     let (_, arguments, _) = generics.split_for_impl();
     let ty: syn::Type = syn::parse_quote!(#ident #arguments);
     format!("{module}::{}", owner(&ty))
+}
+
+/// The type an inherent `impl` is of, as the last segment of its path.
+fn inherent_owner(block: &syn::ItemImpl) -> Option<&syn::PathSegment> {
+    match &*block.self_ty {
+        syn::Type::Path(ty)
+            if block.trait_.is_none() && ty.qself.is_none() && !test_only(&block.attrs) =>
+        {
+            ty.path.segments.last()
+        }
+        _ => None,
+    }
+}
+
+/// A path type's name without its arguments.
+fn type_name(ty: &syn::Type) -> Option<String> {
+    let mut uses = TypeUses::default();
+    let syn::Type::Path(ty) = ty else { return None };
+    let mut plain = ty.clone();
+    for segment in &mut plain.path.segments {
+        segment.arguments = syn::PathArguments::None;
+    }
+    uses.visit_type_path(&plain);
+    uses.paths.pop_first()
+}
+
+/// Writes a signature's type paths as another module of the crate reads them
+/// ([`Shapes::rewritten`]).
+struct Rewrite<'a> {
+    shapes: &'a mut Shapes,
+    from: &'a str,
+    to: &'a str,
+    /// The type's own name, already the one `to` declares.
+    own: &'a str,
+    parameters: BTreeSet<String>,
+    error: Option<String>,
+}
+
+impl syn::visit_mut::VisitMut for Rewrite<'_> {
+    fn visit_block_mut(&mut self, _: &mut syn::Block) {}
+    fn visit_attribute_mut(&mut self, _: &mut syn::Attribute) {}
+    fn visit_visibility_mut(&mut self, _: &mut Visibility) {}
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        syn::visit_mut::visit_path_mut(self, path);
+        let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if path.leading_colon.is_some()
+            || names[0] == "Self"
+            || names[0] == self.own && names.len() == 1
+            || self.parameters.contains(&names[0])
+        {
+            return;
+        }
+        let written = names.join("::");
+        match self.shapes.rewritten(self.from, self.to, &written) {
+            Ok(rewritten) if rewritten == written => {}
+            Ok(rewritten) => match syn::parse_str::<syn::Path>(&rewritten) {
+                Ok(mut full) => {
+                    if let (Some(last), Some(segment)) =
+                        (full.segments.last_mut(), path.segments.last())
+                    {
+                        last.arguments = segment.arguments.clone();
+                    }
+                    *path = full;
+                }
+                Err(error) => self.error = Some(format!("{rewritten}: {error}")),
+            },
+            Err(error) => self.error = Some(error),
+        }
+    }
 }
 
 impl Pass {
@@ -843,12 +1016,24 @@ impl Pass {
         block: &syn::ItemImpl,
         item: &ImplItem,
     ) {
+        let mut uses = TypeUses::default();
+        uses.visit_generics(&block.generics);
+        uses.visit_type(&block.self_ty);
+        uses.visit_impl_item(item);
+        self.listed_member(file, module, path, block, item, uses);
+    }
+
+    fn listed_member(
+        &mut self,
+        file: usize,
+        module: &str,
+        path: &str,
+        block: &syn::ItemImpl,
+        item: &ImplItem,
+        uses: TypeUses,
+    ) {
         let (impl_generics, self_ty) = (&block.generics, &block.self_ty);
         let where_clause = &impl_generics.where_clause;
-        let mut uses = TypeUses::default();
-        uses.visit_generics(impl_generics);
-        uses.visit_type(self_ty);
-        uses.visit_impl_item(item);
         match item {
             ImplItem::Fn(method) if !test_only(&method.attrs) => {
                 if self.discovery {
@@ -1141,20 +1326,33 @@ impl Pass {
                 return Err("module not found".into());
             }
             let Some(member) = segments.next() else {
-                let selected = items
-                    .iter()
-                    .find(|item| match item {
-                        Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
-                        Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Enum(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Union(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Const(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Static(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Type(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Trait(value) => value.ident == *ident && !test_only(&value.attrs),
-                        _ => false,
-                    })
-                    .ok_or("item not found")?;
+                let selected = items.iter().find(|item| match item {
+                    Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
+                    Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Enum(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Union(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Const(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Static(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Type(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Trait(value) => value.ident == *ident && !test_only(&value.attrs),
+                    _ => false,
+                });
+                let Some(selected) = selected else {
+                    let extends = items.iter().any(|item| {
+                        matches!(item, Item::Impl(block)
+                            if inherent_owner(block).is_some_and(|ty| ty.ident == *ident))
+                    });
+                    if !extends {
+                        return Err("item not found".into());
+                    }
+                    self.extensions.push(Extension {
+                        file,
+                        module,
+                        ident: ident.to_string(),
+                        cfg: self.cfg.clone(),
+                    });
+                    return Ok(());
+                };
                 self.item(file, &module, selected, false);
                 return Ok(());
             };
@@ -1250,6 +1448,95 @@ impl Pass {
         Ok(())
     }
 
+    /// The members of `extension`'s `impl`s, listed under the path of the type's declaration: where
+    /// in the crate a method stands is not part of its name. Their signatures are the ones that
+    /// module would write, so moving a method there and back changes nothing.
+    fn extend(&mut self, shapes: &mut Shapes, extension: &Extension) -> Result<(), String> {
+        let Extension {
+            file,
+            module: from,
+            ident,
+            cfg,
+        } = extension;
+        for item in &self.sources[*file].parsed.items.clone() {
+            let Item::Impl(block) = item else { continue };
+            let Some(owner_name) = inherent_owner(block).filter(|ty| ty.ident == *ident) else {
+                continue;
+            };
+            let written = type_name(&block.self_ty).expect("a path type");
+            let declared = shapes
+                .declared_type(from, &written)?
+                .ok_or_else(|| format!("cannot tell which type {written} is"))?;
+            if declared.split("::").next() != from.split("::").next() {
+                return Err(format!("{declared} is another crate's type"));
+            }
+            if !self.entries.values().any(|entry| {
+                entry.path == declared
+                    && matches!(entry.kind, "struct" | "enum")
+                    && !entry.shape_only
+            }) {
+                return Err(format!("{declared} is not listed itself"));
+            }
+            let (to, name) = declared.rsplit_once("::").expect("a type's path");
+            let mut listed = block.clone();
+            let mut owner_name = owner_name.clone();
+            owner_name.ident = syn::Ident::new(name, Span::call_site());
+            *listed.self_ty = syn::parse_quote!(#owner_name);
+            let path = format!("{to}::{}", owner(&listed.self_ty));
+            self.cfg = cfg
+                .iter()
+                .cloned()
+                .chain(conditions(&block.attrs))
+                .collect();
+            for (index, member) in block.items.iter().enumerate() {
+                let attrs = match member {
+                    ImplItem::Fn(value) => &value.attrs,
+                    ImplItem::Const(value) => &value.attrs,
+                    ImplItem::Type(value) => &value.attrs,
+                    _ => continue,
+                };
+                if test_only(attrs) {
+                    continue;
+                }
+                let mut one = listed.clone();
+                one.items = vec![listed.items[index].clone()];
+                let mut parameters = TypeUses::default();
+                parameters.visit_generics(&one.generics);
+                parameters.visit_impl_item(&one.items[0]);
+                let mut rewrite = Rewrite {
+                    shapes,
+                    from,
+                    to,
+                    own: name,
+                    parameters: parameters.parameters,
+                    error: None,
+                };
+                syn::visit_mut::VisitMut::visit_item_impl_mut(&mut rewrite, &mut one);
+                if let Some(error) = rewrite.error {
+                    return Err(error);
+                }
+                let mut uses = TypeUses::default();
+                uses.visit_item_impl(&one);
+                // What a body calls is resolved in the type's module too: only what reads alike.
+                let mut paths = BTreeSet::new();
+                for path in uses.paths {
+                    let there = shapes.resolve(to, &path, &mut BTreeSet::new())?;
+                    if path == name
+                        || path.starts_with(&format!("{}::", to.split("::").next().expect("crate")))
+                        || shapes.resolve(from, &path, &mut BTreeSet::new())? == there
+                        || there.is_empty()
+                    {
+                        paths.insert(path);
+                    }
+                }
+                uses.paths = paths;
+                self.listed_member(*file, to, &path, &one, &one.items[0], uses);
+            }
+        }
+        self.cfg.clear();
+        Ok(())
+    }
+
     /// A moved trait method can access private fields of its owner in another module.
     /// Widen the referenced declarations and keep their paths for the pristine-source mirror.
     fn widen_trait_declarations(
@@ -1306,8 +1593,7 @@ impl Pass {
         Ok(())
     }
 
-    fn shapes(&mut self, root: &Path) -> Result<(), String> {
-        let mut shapes = Shapes::new(root)?;
+    fn shapes(&mut self, mut shapes: Shapes, root: &Path) -> Result<(), String> {
         let mut aliases = BTreeSet::new();
         while let Some((key, (module, uses))) = self.uses.pop_first() {
             for written in uses.paths {
@@ -1561,8 +1847,17 @@ fn collect(root: &Path, lists: &[(&str, String)], discovery: bool) -> Result<Pas
         pass.lower(root, &function.module, true)
             .map_err(|error| function.error(&error))?;
     }
+    let mut shapes = Shapes::new(root)?;
+    for extension in std::mem::take(&mut pass.extensions) {
+        pass.extend(&mut shapes, &extension).map_err(|e| {
+            format!(
+                "internals.txt: {}::{}: {e}",
+                extension.module, extension.ident
+            )
+        })?;
+    }
     pass.widen_trait_declarations(root, &marked)?;
-    pass.shapes(root)?;
+    pass.shapes(shapes, root)?;
     if discovery {
         let crates: BTreeSet<_> = pass
             .entries
@@ -2224,7 +2519,8 @@ union Value { #[cfg(windows)] windows: u32, #[cfg(test)] test_field: u32 }
             TypeUses::default(),
         );
         pass.entries.values_mut().next().unwrap().shape_only = true;
-        pass.shapes(&fixture.0).unwrap();
+        pass.shapes(Shapes::new(&fixture.0).unwrap(), &fixture.0)
+            .unwrap();
         let widened = pass.finish().unwrap();
         assert_eq!(
             widened.entries[0].opaque_reason,
@@ -2614,6 +2910,145 @@ const LABEL: &str = "é"; struct AfterUnicode;
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+
+    /// A crate whose module `parts` holds an `impl` of a type that `hidden`, listed as a whole for
+    /// its marked function, declares.
+    fn split_impl(hidden: &str, parts: &str) -> Fixture {
+        let fixture = Fixture::new("struct Game;\n");
+        fixture.put(
+            "crates/horizon-lower/Cargo.toml",
+            "[package]\nname = 'horizon-lower'\nversion = '0.1.0'\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/lib.rs",
+            "mod hidden; pub mod other;\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/other.rs",
+            "pub struct Thing; pub struct Size;\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/hidden.rs",
+            &format!("#[horizon_mod_api_macros::replaceable] fn listed() {{}}\n{hidden}"),
+        );
+        fixture.put("crates/horizon-lower/src/hidden/parts.rs", parts);
+        fixture
+    }
+
+    const PARTS: &str = "horizon_lower::hidden::parts::";
+
+    #[test]
+    fn an_impl_moved_to_another_module_keeps_its_entries_and_compiles_from_outside() {
+        let kept = "use crate::other::Size;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
+        let moved = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } }\n";
+        let before = split_impl(&format!("{kept}{moved}"), "");
+        let after = split_impl(
+            &format!("{kept}mod parts;\n"),
+            &format!("use super::*;\n{moved}"),
+        );
+        let before = widen_with(&before.0, &[]).unwrap().entries;
+        let list = [("internals.txt", format!("{PARTS}Thing\n"))];
+        let mut entries = widen_with(&after.0, &list).unwrap().entries;
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.path == "horizon_lower::hidden::Thing<'_>::size")
+        );
+        entries.retain(|entry| entry.path != "horizon_lower::hidden::parts");
+        assert_eq!(before, entries);
+
+        // As a mod reaches it: the declared method's type, re-exported from the staged crate.
+        let file = after.0.join("crates/horizon-lower/src/hidden.rs");
+        let staged = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            staged.replace("#[horizon_mod_api_macros::replaceable]", ""),
+        )
+        .unwrap();
+        let user = after.0.join("user.rs");
+        fs::write(&user, "pub use horizon_lower::hidden::Thing;\npub fn uses(size: &horizon_lower::other::Size) -> u32 { Thing::new(&3).size(size) }\n").unwrap();
+        for (source, name) in [
+            (
+                after.0.join("crates/horizon-lower/src/lib.rs"),
+                "horizon_lower",
+            ),
+            (user, "user"),
+        ] {
+            let result = std::process::Command::new("rustc")
+                .args(["--edition=2024", "--crate-type=lib", "--emit=metadata"])
+                .args(["--crate-name", name, "-L"])
+                .arg(&after.0)
+                .arg("--extern=horizon_lower")
+                .args(if name == "user" {
+                    &["-Dwarnings"][..]
+                } else {
+                    &[]
+                })
+                .arg(source)
+                .arg("--out-dir")
+                .arg(&after.0)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_impl_in_another_module_is_listed_only_for_the_type_it_certainly_names() {
+        let list = |parts: &str, line: &str| {
+            let fixture = split_impl("struct Thing; struct Size; mod parts;\n", parts);
+            widen_with(&fixture.0, &[("internals.txt", format!("{PARTS}{line}\n"))]).map(
+                |widened| {
+                    widened
+                        .entries
+                        .into_iter()
+                        .filter(|entry| entry.kind == "method")
+                        .map(|entry| (entry.path, entry.signature))
+                        .collect::<Vec<_>>()
+                },
+            )
+        };
+        let listed = |name: &str, signature: &str| {
+            Ok(vec![(
+                format!("horizon_lower::hidden::Thing::{name}"),
+                signature.to_owned(),
+            )])
+        };
+        let run = listed("run", "impl Thing { fn run (& self) }");
+        for (parts, line) in [
+            ("use super::*; impl Thing { fn run(&self) {} }", "Thing"),
+            ("use super::Thing; impl Thing { fn run(&self) {} }", "Thing"),
+            ("impl super::Thing { fn run(&self) {} }", "Thing"),
+            ("impl crate::hidden::Thing { fn run(&self) {} }", "Thing"),
+            (
+                "use super::Thing as Other; impl Other { fn run(&self) {} }",
+                "Other",
+            ),
+        ] {
+            assert_eq!(list(parts, line), run, "{parts}");
+        }
+        // A name that means something else beside the type is written in full.
+        assert_eq!(
+            list(
+                "use super::Thing; use crate::other::Size; impl Thing { fn fit(&self, _: Size) {} }",
+                "Thing"
+            ),
+            listed(
+                "fit",
+                "impl Thing { fn fit (& self , _ : horizon_lower :: other :: Size) }"
+            )
+        );
+        // Another type of that name, a macro that may declare one, and names nobody can follow.
+        for parts in [
+            "use crate::other::Thing; impl Thing { fn run(&self) {} }",
+            "use super::*; make_types!(); impl Thing { fn run(&self) {} }",
+            "#[cfg(a)] use super::Thing; #[cfg(b)] use crate::other::Thing; impl Thing { fn run(&self) {} }",
+            "#[cfg(a)] use super::Thing; #[cfg(b)] use outside::Thing; impl Thing { fn run(&self) {} }",
+        ] {
+            assert!(list(parts, "Thing").is_err(), "{parts}");
+        }
     }
 
     #[test]
