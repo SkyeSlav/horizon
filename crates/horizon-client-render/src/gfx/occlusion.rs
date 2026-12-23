@@ -1392,7 +1392,8 @@ impl Occlusion {
     }
     fn search_due(&self, from: SectionKey, radius: i32) -> bool {
         self.searched != Some((from, radius))
-            || (self.dirty && (self.urgent || self.graph.is_none() || Instant::now() >= self.rested))
+            || (self.dirty
+                && (self.urgent || self.graph.is_none() || Instant::now() >= self.rested))
     }
     fn start(&mut self, camera: DVec3, radius: i32) {
         let from = self.columns.section_of(camera);
