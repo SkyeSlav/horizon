@@ -296,6 +296,7 @@ pub trait PayloadsRegistrar {
     fn add_raw_payload(&mut self, id: PayloadId, server: Option<Arc<dyn IPayloadHandler>>);
     /// Ask this client to offer `horizon:exhaustion_sync`, so `player.food(host).exhaustion`
     /// can report the value a Horizon server sends. Called from `Hooks::register`. A client
-    /// with no asking mod does not offer the channel.
-    fn ask_player_exhaustion(&mut self);
+    /// with no asking mod does not offer the channel. The default does nothing, so registrars
+    /// written against an older SDK still compile.
+    fn ask_player_exhaustion(&mut self) {}
 }
