@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use syn::{Fields, ImplItem, Item, Visibility, spanned::Spanned, visit::Visit};
+use syn::{Fields, ImplItem, Item, Visibility, ext::IdentExt, spanned::Spanned, visit::Visit};
 
 /// One exposed signature or a reachable lower-crate type shape.
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
@@ -259,6 +259,11 @@ fn bound(items: &[Item]) -> Result<Scope, String> {
         }
     }
     scope.names.extend(scope.imports.keys().cloned());
+    scope.names = scope
+        .names
+        .iter()
+        .map(|name| name.trim_start_matches("r#").to_owned())
+        .collect();
     Ok(scope)
 }
 
@@ -269,7 +274,7 @@ struct Names(BTreeSet<String>);
 impl<'ast> Visit<'ast> for Names {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         if path.leading_colon.is_none() {
-            self.0.insert(path.segments[0].ident.to_string());
+            self.0.insert(path.segments[0].ident.unraw().to_string());
         }
         syn::visit::visit_path(self, path);
     }
@@ -1148,7 +1153,7 @@ impl Pass {
             .to_owned();
         let mut items = self.sources[file].parsed.items.clone();
         let mut module = crate_name;
-        let (mut home_cfg, mut inline) = (String::new(), false);
+        let (mut home_cfg, mut inline, mut guarded) = (String::new(), false, false);
         while let Some(segment) = segments.next() {
             let ident = &segment.ident;
             let child = items.iter().find_map(|item| match item {
@@ -1199,7 +1204,11 @@ impl Pass {
                         child_path.with_extension("")
                     };
                     file = self.load(&child_path)?;
-                    items = self.sources[file].parsed.items.clone();
+                    let parsed = &self.sources[file].parsed;
+                    items = parsed.items.clone();
+                    guarded |= parsed.attrs.iter().any(|attr| {
+                        attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr")
+                    });
                 }
                 continue;
             }
@@ -1232,6 +1241,9 @@ impl Pass {
                     }
                     if inline {
                         return Err("its methods are in an inline module, not a file".into());
+                    }
+                    if guarded {
+                        return Err("its file, or one above it, starts with a `#![cfg]`".into());
                     }
                     self.extensions.push(Extension {
                         file,
@@ -1364,10 +1376,11 @@ impl Pass {
                 continue;
             };
             let last = ty.path.segments.last().expect("a type's name");
-            if block.trait_.is_some() || test_only(&block.attrs) || last.ident != *ident {
+            if block.trait_.is_some() || test_only(&block.attrs) || last.ident.unraw() != *ident {
                 continue;
             }
             let plain = ty.qself.is_none()
+                && last.ident == *ident
                 && ty.path.leading_colon.is_none()
                 && ty.path.segments.len() == 1
                 && match &last.arguments {
@@ -1426,7 +1439,7 @@ impl Pass {
             }
         }
         if self.entries.len() == before {
-            return Err("it adds no method".into());
+            return Err("it adds nothing".into());
         }
         self.cfg.clear();
         Ok(())
@@ -2830,8 +2843,8 @@ const LABEL: &str = "é"; struct AfterUnicode;
 
     const PARTS: &str = "horizon_lower::hidden::parts::";
 
-    const KEPT: &str = "use crate::other::Size;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
-    const MOVED: &str = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } }\n";
+    const KEPT: &str = "use crate::other::Size;\n#[cfg(windows)] use crate::other::Size as String;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
+    const MOVED: &str = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } fn named(&self, _: &String) {} }\n";
 
     /// `KEPT` with `MOVED` in a module of its own, widened, and the entries it lists.
     fn moved_impl() -> (Fixture, Vec<Internal>) {
@@ -2854,6 +2867,13 @@ const LABEL: &str = "é"; struct AfterUnicode;
                 .iter()
                 .any(|entry| entry.path == "horizon_lower::hidden::Thing<'_>::size")
         );
+        // The parent's conditional import is read as it is for a method that stands there.
+        assert!(entries.iter().any(|entry| {
+            entry
+                .refs
+                .get("String")
+                .is_some_and(|to| to.ends_with("::Size"))
+        }));
         entries.retain(|entry| entry.path != "horizon_lower::hidden::parts");
         assert_eq!(before, entries);
     }
@@ -2933,6 +2953,18 @@ const LABEL: &str = "é"; struct AfterUnicode;
                 "`Size` is not taken from",
             ),
             (
+                "use super::*; use crate::other::Thing as r#Thing; impl Thing { fn run(&self) {} }",
+                "`Thing` is not taken from",
+            ),
+            (
+                "#![cfg(windows)] use super::*; impl Thing { fn run(&self) {} }",
+                "starts with a `#![cfg]`",
+            ),
+            (
+                "#![cfg(test)] use super::*; impl Thing { fn run(&self) {} }",
+                "starts with a `#![cfg]`",
+            ),
+            (
                 "use super::*; struct Size; impl Thing { fn fit(&self, _: Size) {} }",
                 "`Size` is not taken from",
             ),
@@ -2957,10 +2989,10 @@ const LABEL: &str = "é"; struct AfterUnicode;
                 "use super::*; impl super::Thing { fn run(&self) {} }",
                 "without a path",
             ),
-            ("use super::*; impl Thing {}", "adds no method"),
+            ("use super::*; impl Thing {}", "adds nothing"),
             (
                 "use super::*; impl Thing { #[cfg(test)] fn run(&self) {} }",
-                "adds no method",
+                "adds nothing",
             ),
         ] {
             refused(thing, parts, error);
