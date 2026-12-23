@@ -2867,7 +2867,7 @@ impl Game<'_> {
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                self.kept_armor_stand(a, at, local, packed, epoch, &mut skin, out);
+                self.kept_armor_stand(a, (at, local), packed, epoch, &mut skin, out);
                 Some((mark, skin.bounds))
             } else {
                 let base = glam::Mat4::from_translation(at) * local;
@@ -2898,7 +2898,7 @@ impl Game<'_> {
             return;
         };
         let (poses, hidden) = stand_poses(a, model);
-        self.armor_stand_body(a, model, base, &hidden, packed, &mut skin, out);
+        self.armor_stand_body(a, base, &hidden, packed, &mut skin, out);
         if stand_holds_items(a) {
             self.armor_stand_items(
                 a,
@@ -2926,12 +2926,11 @@ impl Game<'_> {
     /// `armor_stand_vertices` on the GPU path: the body and the armour are
     /// posed once and pushed again until something they are drawn from changes.
     /// Held and head items, and the wings, are drawn each frame.
-    #[allow(clippy::too_many_arguments)]
     fn kept_armor_stand(
         &self,
         a: &ArmorStand,
-        at: glam::Vec3,
-        local: glam::Mat4,
+        // Camera-relative position, and `setupRotations` without it.
+        (at, local): (glam::Vec3, glam::Mat4),
         packed: u32,
         epoch: &StandEpoch,
         skin: &mut horizon_client::mobs::skin::Skin,
@@ -2983,7 +2982,7 @@ impl Game<'_> {
         let mut unposed = Vec::new();
         let body = skin.record(|skin| {
             let skin = &mut Some(skin);
-            self.armor_stand_body(a, model, local, &hidden, packed, skin, &mut unposed);
+            self.armor_stand_body(a, local, &hidden, packed, skin, &mut unposed);
         });
         let armor = skin.record(|skin| {
             self.armor_stand_armor(a, local, packed, &mut Some(skin), &mut unposed);
@@ -3027,11 +3026,9 @@ impl Game<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn armor_stand_body(
         &self,
         a: &ArmorStand,
-        model: &Arc<Part>,
         base: glam::Mat4,
         poses: &Poses,
         packed: u32,
@@ -3053,6 +3050,9 @@ impl Game<'_> {
             emissive.overlay(texture).and_then(uv_of)
         };
         let Some(wood) = uv_of("entity/armorstand/armorstand") else {
+            return;
+        };
+        let Some(model) = self.stand_model(a) else {
             return;
         };
         // LivingEntityRenderer.submit: an invisible stand has no body render type, but its
