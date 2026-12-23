@@ -484,6 +484,44 @@ fn needs_sorted_indices(translucent: u32, sort: &translucency::SortState) -> boo
     translucent > 0 && !sort.is_coplanar()
 }
 
+/// Quads of `Renderer::shared_quads`: a flat water plane is 256 faces, seen from both sides.
+const SHARED_QUADS: u32 = 1024;
+
+/// Puts a copy of the first `SHARED_QUADS` quads' indices in `arena`, the sorted indices,
+/// unless `shared` already names one: coplanar sections draw them from the page sorted
+/// sections bind, so that the two kinds share a multi-draw instead of each ending the
+/// other's. Without room they draw through `indices`, as longer ones do.
+fn share_quads(
+    shared: &mut Option<(u32, u64)>,
+    arena: &mut arena::Arena,
+    uploads: &mut upload::Uploads,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+) {
+    if shared.is_some() {
+        return;
+    }
+    *shared = arena.alloc(device, encoder, u64::from(SHARED_QUADS) * 6);
+    if let Some((page, start)) = *shared {
+        let indices = rt::query::quad_index_data(SHARED_QUADS);
+        uploads.buffer(
+            encoder,
+            arena.buffer(page),
+            start * 4,
+            bytemuck::cast_slice(&indices),
+        );
+    }
+}
+
+/// The index page and first index a section of `quads` translucent quads with no sorted
+/// indices of its own (or, under OIT, any) draws through: `shared`'s where it holds them.
+fn unsorted_indices(quads: u32, shared: Option<(u32, u64)>) -> (u32, u32) {
+    match shared {
+        Some((page, start)) if quads <= SHARED_QUADS => (page, start as u32),
+        _ => (UNSORTED_TRANSLUCENT_INDEX, 0),
+    }
+}
+
 /// The world's section lists and the arena pages they draw from, borrowed apart from the rest
 /// of the renderer: a shader pack's shadow passes draw the light's lists through them.
 #[derive(Clone, Copy)]
@@ -2454,6 +2492,8 @@ pub struct Renderer {
     /// with sorted indices (a translucent draw), a page of `translucent_arena`
     /// when there is one.
     draw_pages: Vec<(u32, Option<u32>)>,
+    /// `share_quads`' range in `sorted_indices`: (page, first index).
+    shared_quads: Option<(u32, u64)>,
     /// Solid draws left to occlusion culling's phase 2, while the list is
     /// built, and their pages.
     phase2_draws: Vec<[u32; 5]>,
@@ -5927,6 +5967,7 @@ impl Renderer {
             origins: Vec::new(),
             draws: Vec::new(),
             draw_pages: Vec::new(),
+            shared_quads: None,
             phase2_draws: Vec::new(),
             phase2_pages: Vec::new(),
             water_tops_scratch: Vec::new(),
@@ -7046,6 +7087,15 @@ impl Renderer {
             }
             indices
         } else {
+            if translucent > 0 {
+                share_quads(
+                    &mut self.shared_quads,
+                    &mut self.sorted_indices,
+                    &mut self.section_uploads,
+                    &self.device,
+                    encoder,
+                );
+            }
             None
         };
         // Flat draws name the blocks of its ranges by its id: its range in `arena` and,
@@ -7436,6 +7486,20 @@ impl Renderer {
             .sections
             .values_mut()
             .chain(self.lods.values_mut().flat_map(|tile| tile.meshes_mut()));
+        // The shared quad indices are no mesh's to move: a page being emptied gives them
+        // up, and they go to another.
+        if let Part::Indices = part
+            && let Some((_, start)) = self.shared_quads.take_if(|&mut (p, _)| p == page)
+        {
+            arena.release(page, start, u64::from(SHARED_QUADS) * 6);
+            share_quads(
+                &mut self.shared_quads,
+                arena,
+                &mut self.section_uploads,
+                &self.device,
+                encoder,
+            );
+        }
         // As many quads a frame either way: a quad's indices are a quarter of its bytes.
         let cap = match part {
             Part::Indices => COMPACT_BUDGET / 4,
@@ -7709,6 +7773,7 @@ impl Renderer {
             mesh_terrain.store.clear();
         }
         self.graveyard.add(self.sorted_indices.clear());
+        self.shared_quads = None;
         self.translucency_cursor = 0;
         if layout == self.layout {
             self.occlusion.clear();
@@ -11787,6 +11852,8 @@ impl Renderer {
                 .as_ref()
                 .is_some_and(|o| o.ready_for(oit_expected_size));
         self.translucent_draws.clear();
+        // Under OIT every section is unsorted and draws by page: none needs the shared range.
+        let shared_quads = self.shared_quads.filter(|_| !oit_unsorted);
         let mut any_opaque_translucent = false;
         let mut oit_first_page: Option<(u32, Option<u32>)> = None;
         let mut oit_multi_page = false;
@@ -11812,7 +11879,8 @@ impl Renderer {
                     // instead of reusing the pre-OIT order.
                     s.sort.forget();
                 }
-                let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
+                let (index_page, index_start) = unsorted_indices(s.translucent, shared_quads);
+                let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
                 } else {
@@ -11821,7 +11889,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [s.translucent * 6, 1, 0, first as u32, i as u32],
+                    [s.translucent * 6, 1, index_start, first as u32, i as u32],
                     pages,
                 ));
                 continue;
@@ -11886,7 +11954,8 @@ impl Renderer {
                     // while sorting is skipped under OIT.
                     s.sort.forget();
                 }
-                let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
+                let (index_page, index_start) = unsorted_indices(s.translucent, shared_quads);
+                let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
                 } else {
@@ -11895,7 +11964,13 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     instance,
-                    [s.translucent * 6, 1, 0, first as u32, instance as u32],
+                    [
+                        s.translucent * 6,
+                        1,
+                        index_start,
+                        first as u32,
+                        instance as u32,
+                    ],
                     pages,
                 ));
                 continue;
