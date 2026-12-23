@@ -341,7 +341,9 @@ jobs:
       - name: Test Rust core and voxel kernel correctness
         if: inputs.test_filter == '' && inputs.test_package == ''
         env:
-          CARGO_BUILD_JOBS: '2'
+          # Fork runners are 4 vCPU / 16 GB against upstream Blacksmith; jobs 2 was SIGTERM
+          # killed compiling horizon-stage on the first proof dispatch (exit 143, 2026-12-24).
+          CARGO_BUILD_JOBS: '1'
         run: |
           cargo test --locked --workspace --lib --bins --tests --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo-messages.json"
           logs="$RUNNER_TEMP/test-phases"
