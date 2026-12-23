@@ -817,3 +817,4 @@ horizon_client::game::native_panel_recipes::RECIPE_PANEL  #27239
 # Every portal arrival is in the server's one list (`region_arrivals::ArrivalList`), which knows when it changed.
 horizon_client::game::nether_portal::Portals::dirty  #25473
 horizon_client::game::nether_portal::arrival_tags  #25473
+horizon_client::game::fangs::fangs_allied  #27366
