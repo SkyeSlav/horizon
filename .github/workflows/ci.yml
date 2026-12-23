@@ -45,7 +45,9 @@ concurrency:
   # A new push to a pull request replaces its running checks. On main, the running check finishes and only the
   # newest push waits behind it: GitHub cancels a waiting run when a newer one joins the group. A burst of merges
   # queued ~100 main runs on 2026-11-09; the release follows the newest finished main run (docs/release-flow.md).
-  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.sha }}
+  # A main push's run started again has a group of its own, so no later merge ends it: tools/parity_gate.py --catch-up
+  # does that for a commit whose waiting run was cancelled and which hosted parity runs in full.
+  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && (github.run_attempt == 1 && 'main' || format('main-rerun-{0}', github.sha))) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).
@@ -213,6 +215,11 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: python3 tools/check_addresses.py ${BASE:+--base "$BASE"}
+      # tools/check_health.py: a pull request adds no #[allow], no skipped test that isn't daily and no paint-only button.
+      # Only its own change counts, never main's old ones; a file growing past 1,500 lines is just a warning.
+      - name: No new silenced lints or skipped tests
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_health.py --base HEAD^1
       # docs/port-ledger.md#the-verdict-map: every verdict-map row's Rust file exists and declares the named fn;
       # known-stale rows in tools/port_map/known-stale.txt only shrink.
       - name: Verdict-map rows point at defining Rust files
