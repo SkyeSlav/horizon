@@ -1704,10 +1704,7 @@ fn single_pass_gpu_cache_default_skips_candidates_and_clears_on_disable() {
         ..defaults.scene(&world, &sprites)
     };
     let blocks = [([0, 64, 0], 0u32), ([2, 64, 0], 0u32)];
-    let default_options = CacheOptions {
-        signs: true,
-        ..Default::default()
-    };
+    let default_options = CacheOptions::default();
 
     // With default options (`!any_model_cache()`), neither `cache_candidates` nor
     // `section_revision` may be polled.

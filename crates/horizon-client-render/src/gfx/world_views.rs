@@ -359,6 +359,11 @@ impl Renderer {
             for gpu in static_entities {
                 let quads = gpu.vertices / 4;
                 if quads > 0 {
+                    pass.set_pipeline(if gpu.blended {
+                        &self.static_text_pipeline
+                    } else {
+                        &self.static_entity_pipeline
+                    });
                     pass.set_vertex_buffer(0, gpu.buffer.slice(..));
                     pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
                     pass.draw_indexed(0..quads * 6, 0, 0..1);
