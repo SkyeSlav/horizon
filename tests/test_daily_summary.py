@@ -6,8 +6,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tools.ci import daily_summary as summary
+from tools.ci import daily_summary as summary, ignored_tests
 
 COMMIT, NEXT = "a" * 40, "b" * 40
 RUN = "https://github.com/horizon-rust/horizon/actions/runs/1"
@@ -19,13 +20,22 @@ def failure(test, panic=PANIC, ended=None):
     return {"test": test, "panic": panic, "ended": ended}
 
 
+EXPECTED = {"horizon-client#1of2": {"a::b", "a::c", "a::d"}, "horizon-client#2of2": {"b::a", "b::b"}}
+
+
 def leg(number, count=2, **fields):
-    return {"shard": f"horizon-client#{number}of{count}", "tests": 10, "complete": True, "failed": [],
-            "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": 10, "unsteady": [], **fields}
+    """A leg's report: every test of the leg ran, those not in `fields` passed."""
+    tests = sorted(EXPECTED.get(f"horizon-client#{number}of{count}", {"x::y"}))
+    red = len(fields.get("failed", [])) + len(fields.get("passes_now", []))
+    gone = {item["test"] for item in fields.get("gone", [])}
+    ran = [test for test in tests if test not in gone]
+    return {"shard": f"horizon-client#{number}of{count}", "tests": len(tests), "complete": True, "failed": [],
+            "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": len(ran) - red, "ran": ran,
+            "unsteady": [], **fields}
 
 
-def result(*reports, legs=2):
-    return summary.collect(list(reports), legs)
+def result(*reports):
+    return summary.collect(list(reports), EXPECTED)
 
 
 def issue(text, state="open"):
@@ -37,10 +47,37 @@ class CollectTests(unittest.TestCase):
         self.assertFalse(summary.is_red(result(leg(1), leg(2))))
         self.assertTrue(summary.is_red(result(leg(1))))
         self.assertTrue(summary.is_red(result()))
-        self.assertTrue(summary.is_red(result(leg(1), leg(2, complete=False, not_run=4))))
         # The report a leg writes before its first test.
         started = result(leg(1), {"shard": "horizon-client#2of2", "tests": 10, "complete": False})
-        self.assertEqual(started["missing"], ["`horizon-client#2of2` stopped early: 10 tests have no result"])
+        self.assertEqual(started["missing"], ["`horizon-client#2of2`: 2 of 2 tests have no result"])
+
+    def test_only_this_runs_legs_with_every_test_by_name_count(self):
+        for what, reports in {
+            "another split's leg": [leg(1), leg(2, count=3)],
+            "a leg too many": [leg(1), leg(2), leg(3, count=3)],
+            "one leg twice": [leg(1), leg(1)],
+            "a second report of a leg": [leg(1), leg(2), leg(2)],
+            "a test left out, `complete` all the same": [leg(1, ran=["a::b", "a::c"], tests=2, passed=2), leg(2)],
+            "another test in its place": [leg(1, ran=["a::b", "a::c", "a::x"]), leg(2)],
+            "a test too many": [leg(1, ran=["a::b", "a::c", "a::d", "a::x"], passed=4), leg(2)],
+            "no names": [leg(1, ran=None), leg(2)],
+            "a result that is neither passed nor red": [leg(1, passed=2), leg(2)],
+            "a leg that says it is not complete": [leg(1), leg(2, complete=False)],
+            "a file that is no report": [leg(1), leg(2), None],
+        }.items():
+            with self.subTest(what):
+                self.assertTrue(result(*reports)["missing"])
+                [(action, text)] = summary.plan(result(*reports), None, COMMIT, RUN, DAY)
+                self.assertEqual(action, "create")
+                self.assertIn("**Results incomplete:**", text)
+
+    def test_the_expected_tests_are_the_rows(self):
+        rows = {row.test for row in ignored_tests.daily_rows()
+                if row.package == "horizon-client" and row.reference == "lib"}
+        legs = summary.expected_legs("horizon-client", 8)
+        self.assertEqual(sorted(legs), [f"horizon-client#{number}of8" for number in range(1, 9)])
+        self.assertLessEqual(rows, set().union(*legs.values()))
+        self.assertEqual(sum(map(len, legs.values())), len(set().union(*legs.values())))
 
     def test_only_names_locations_and_numbers_reach_the_issue(self):
         bad = "the game's | own text\n@someone"
@@ -95,6 +132,7 @@ class PlanTests(unittest.TestCase):
 class MainTests(unittest.TestCase):
     def run_main(self, issues, reports, *options):
         writes = []
+        self.status = None
 
         def call(method, path, body=None):
             if method == "GET":
@@ -107,7 +145,9 @@ class MainTests(unittest.TestCase):
             for number, report in enumerate(reports):
                 Path(folder, f"r{number}").mkdir()
                 Path(folder, f"r{number}", "report.json").write_text(json.dumps(report))
-            summary.main([folder, "--commit", COMMIT, "--run-url", RUN, "--legs", "2", *options], call)
+            with mock.patch.object(summary, "expected_legs", return_value=EXPECTED):
+                self.status = summary.main([folder, "--commit", COMMIT, "--run-url", RUN, "--package", "horizon-client",
+                                            "--legs", "2", *options], call)
         return writes
 
     def test_only_the_issue_of_this_title_is_written(self):
@@ -118,6 +158,17 @@ class MainTests(unittest.TestCase):
         self.assertEqual({path for _, path, _ in writes},
                          {"repos/horizon-rust/horizon/issues/7", "repos/horizon-rust/horizon/issues/7/comments"})
         self.assertEqual(self.run_main(issues, [], "--dry-run"), [])
+
+    def test_missing_reports_fail_the_job_and_leave_the_issue_open(self):
+        issues = [{"number": 7, "title": "Daily tests", "state": "open", "body": ""}]
+        for reports in ([], [leg(1)]):
+            [(method, _, written)] = self.run_main(issues, reports)
+            self.assertEqual((self.status, method), (1, "PATCH"))
+            self.assertNotIn("state", written)
+            self.assertIn("**Results incomplete:**", written["body"])
+        writes = self.run_main(issues, [leg(1), leg(2)])
+        self.assertEqual(self.status, 0)
+        self.assertEqual(writes[-1][2]["state"], "closed")
 
 
 if __name__ == "__main__":

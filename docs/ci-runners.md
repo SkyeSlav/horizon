@@ -420,7 +420,8 @@ pull request, the merge queue or a Nightly. It takes the data by the fuzzer's ru
 - **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
   a test prints is never logged or uploaded.
 - **The issue.** `tools/ci/daily_summary.py` keeps one issue, "Daily tests": the failing tests and since when, a comment
-  when a new one fails, closed when all are green. Known failures are the rows of `tools/ci/ignored-tests/`.
+  when a new one fails, closed when all are green. A result that is missing, compared with the rows by name, is red too:
+  the issue says "Results incomplete" and the summary job fails. Known failures are the rows of `tools/ci/ignored-tests/`.
 
 `tests/test_ci_daily_tests.py` pins this, and compares the step that holds the secrets with hosted parity's.
 

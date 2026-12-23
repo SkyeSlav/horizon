@@ -13,10 +13,10 @@ mark, and `flaky`), split and judged as ignored_tests.py does. A test that fails
 alone; when it passes then, it counts as passed and is named as `unsteady`.
 
 HORIZON_TEST_RESOURCES points at the prepared vanilla data. What a test prints stays here: the log and REPORT carry
-test names, panic locations in tracked sources and fixed words only (ignored_tests.failure_diagnostics).
-REPORT is written before the first test too, so a job that is stopped still leaves one that says so. The exit status
-is 1 when anything is red: a failure no row lists, a known failure that passes now, a row whose test is gone, or a
-test without a result.
+test names, panic locations in tracked sources and fixed words only (ignored_tests.failure_diagnostics). The names are
+the rows', which are public. REPORT is written before the first test too, so a job that is stopped still leaves one
+that says so. The exit status is 1 when anything is red: a failure no row lists, a known failure that passes now, a
+row whose test is gone, or a test without a result.
 """
 
 import argparse
@@ -111,16 +111,16 @@ def run_one(program, test, folder, timeout):
 def diagnose(test, ended, text):
     """Prints what is safe to show of a failure; the report's entry for it."""
     policy._panic_locations.clear()
-    print(f"{policy.safe_identity(test)}: " + (ended or "failed"), flush=True)
+    print(f"{test}: " + (ended or "failed"), flush=True)
     policy.failure_diagnostics(text)
-    return {"test": policy.safe_identity(test), "panic": policy._panic_locations.get(test), "ended": ended}
+    return {"test": test, "panic": policy._panic_locations.get(test), "ended": ended}
 
 
 def verdict(marks, files, names, results):
     """The report's lists, from {test: (passed, ended, output)} (a missing test was not run)."""
     report = {"failed": [], "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": 0}
     for test, mark in sorted(marks.items()):
-        row = {"test": policy.safe_identity(test), "policy": files[test]}
+        row = {"test": test, "policy": files[test]}
         if test not in names:
             report["gone"].append(row)
         elif test not in results:
@@ -170,11 +170,13 @@ def run(shard, program, report_path, jobs, timeout, minutes):
     for test in [test for test in tests if test in results and not results[test][0] and marks[test] == "daily"]:
         _, again = attempt(test)
         if again and again[0]:
-            unsteady.append(policy.safe_identity(test))
+            unsteady.append(test)
             results[test] = again
     report = {"shard": shard, "tests": len(marks), **verdict(marks, files, names, results), "unsteady": unsteady,
               "minutes": round((time.monotonic() - started) / 60)}
     report["complete"] = report["not_run"] == 0
+    # By name: daily_summary.py compares them with the rows itself, not with this leg's own count.
+    report["ran"] = sorted(results)
     policy.write_report(report_path, report)
     for kind, text in (("failed", "failed, and isn't a known failure"), ("passes_now", "passes now: take its row off"),
                        ("gone", "has a row but no longer exists")):

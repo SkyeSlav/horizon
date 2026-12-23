@@ -9,14 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools.ci import daily_each, ignored_tests
+from tools.ci import daily_each, daily_summary, ignored_tests
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCATION = "crates/horizon-client-core/src/lib.rs:1:1"
 # A stand-in for a Rust test program: `--list`, then one test by its exact name.
 PROGRAM = f"""#!/usr/bin/env bash
 if [ "$1" = --list ]; then
-  for name in good bad crash hang known_bad known_good shaky; do echo "a::$name: test"; done
+  for name in good bad crash hang known_bad known_good shaky a_token; do echo "a::$name: test"; done
   exit 0
 fi
 name=$3
@@ -26,7 +26,7 @@ fail() {{
   exit 101
 }}
 case "$name" in
-  a::good|a::known_good) ;;
+  a::good|a::known_good|a::a_token) ;;
   a::crash) kill -ABRT $$ ;;
   a::hang) sleep 60 ;;
   a::shaky) mkdir "$SHAKY" 2> /dev/null && fail ;;
@@ -89,6 +89,16 @@ class DailyEachTests(unittest.TestCase):
         with mock.patch.object(ignored_tests, "listed_entries", return_value=rows):
             legs = [daily_each.selection("horizon-client", number, 3)[0] for number in (1, 2, 3)]
         self.assertEqual(sorted(test for leg in legs for test in leg), ["a::bad", "a::crash", "a::good", "a::hang"])
+
+    def test_the_summary_accepts_a_legs_own_report_only_for_all_its_rows(self):
+        rows = [row(f"a::{name}") for name in ("good", "shaky", "a_token")] + [row("a::known_bad", None, reference="#1")]
+        _, report, _ = self.run_shard(rows, "horizon-client#1of1")
+        with mock.patch.object(ignored_tests, "listed_entries", return_value=rows):
+            expected = daily_summary.expected_legs("horizon-client", 1)
+        self.assertFalse(daily_summary.is_red(daily_summary.collect([report], expected)))
+        _, report, _ = self.run_shard(rows, "horizon-client#1of1", minutes=-1)
+        self.assertEqual(len(daily_summary.collect([report], expected)["missing"]), 1)
+
 
 
 if __name__ == "__main__":

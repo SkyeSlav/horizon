@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """The daily tests' one issue, "Daily tests" (.github/workflows/daily-tests.yml).
 
-    daily_summary.py [--dry-run] --commit SHA --run-url URL --legs N REPORTS
+    daily_summary.py [--dry-run] --commit SHA --run-url URL --package PACKAGE --legs N REPORTS
 
 Reads the reports the legs wrote (tools/ci/daily_each.py), one JSON file per leg somewhere below REPORTS, and keeps
 one issue in step with them: opened, or opened again, when something is red; its text rewritten by every red run;
-closed when all N legs ran to their end and nothing is red. A comment only when a test fails that the issue did not
-name yet, so its followers hear of news, not of every night.
+closed when every test has a result and nothing is red. Which tests those are comes from the rows of
+tools/ci/ignored-tests/ in this checkout, leg by leg, not from what the legs say about themselves. A comment only
+when a test fails that the issue did not name yet, so its followers hear of news, not of every night.
 
 What it writes is test names, panic locations (`path:line:column`), policy files and numbers. A report's values are
 checked against those shapes first; anything else is left out and counted. The issue is found by its title and its
 author, the workflow's own account, so nobody else's issue of that title is ever touched.
-Needs `issues: write`, and GH_TOKEN for `gh`.
+Needs `issues: write`, and GH_TOKEN for `gh`. The exit status is 1 when anything is red or missing, after the issue
+is written: a run without all its results is never a green one.
 """
 
 import argparse
@@ -21,6 +23,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.ci import daily_each  # noqa: E402
 
 TITLE = "Daily tests"
 AUTHOR = "github-actions[bot]"
@@ -47,19 +52,42 @@ def entries(report, key):
     return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
 
 
-def collect(reports, legs):
-    """What the run says: failing tests, rows to take off, tests that needed a second try, and what is missing."""
+def expected_legs(package, legs):
+    """{shard: the names of its tests}, from the rows."""
+    return {f"{package}#{number}of{legs}": set(daily_each.selection(package, number, legs)[0])
+            for number in range(1, legs + 1)}
+
+
+def unaccounted(report, expected):
+    """What is wrong with a leg's account of its tests, or None: a result for each of `expected` and no other test."""
+    ran = report.get("ran")
+    gone = {item["test"] for item in entries(report, "gone") if shaped(TEST, item.get("test"))}
+    ran = {test for test in ran if isinstance(test, str)} if isinstance(ran, list) else set()
+    if left := len(expected - ran - gone):
+        return f"{left} of {len(expected)} tests have no result"
+    if other := len((ran | gone) - expected):
+        return f"{other} results are of tests that aren't this job's"
+    results = count(report.get("passed")) + count(report.get("known")) + sum(
+        len(entries(report, key)) for key in ("failed", "passes_now"))
+    if report.get("complete") is not True or results != len(ran):
+        return f"it ran {len(ran)} tests and reports {results} results"
+    return None
+
+
+def collect(reports, expected):
+    """What the run says: failing tests, rows to take off, tests that needed a second try, and what is missing.
+    `expected` is expected_legs()."""
     out = {"failed": {}, "stale": {}, "unsteady": set(), "missing": [], "passed": 0, "known": 0}
     seen = set()
     withheld = 0
     for report in reports:
         shard = shaped(SHARD, report.get("shard")) if isinstance(report, dict) else None
-        if shard is None or shard in seen:
+        if shard not in expected or shard in seen:
+            out["missing"].append("a report that is not one of this run's jobs, or a second one of the same job")
             continue
         seen.add(shard)
-        if report.get("complete") is not True:
-            left = count(report.get("not_run")) or count(report.get("tests"))
-            out["missing"].append(f"`{shard}` stopped early: {left} tests have no result")
+        if wrong := unaccounted(report, expected[shard]):
+            out["missing"].append(f"`{shard}`: {wrong}")
         for item in entries(report, "failed"):
             if test := shaped(TEST, item.get("test")):
                 out["failed"][test] = (shaped(PANIC, item.get("panic")), shaped(ENDED, item.get("ended")))
@@ -77,8 +105,7 @@ def collect(reports, legs):
         out["known"] += count(report.get("known"))
     if withheld:
         out["missing"].append(f"{withheld} red tests whose names are withheld: see the run")
-    if len(seen) < legs:
-        out["missing"].append(f"{legs - len(seen)} of {legs} jobs left no report: see the run")
+    out["missing"] += [f"`{shard}` left no report: see the run" for shard in expected if shard not in seen]
     return out
 
 
@@ -95,7 +122,7 @@ def body(result, commit, run_url, now, old=""):
              f"Last run: {now:%Y-%m-%d %H:%M} UTC on `{commit[:9]}`, {run_url}", "",
              f"{result['passed']} tests passed, {len(result['failed'])} failed, {result['known']} known failures."]
     if result["missing"]:
-        lines += ["", "**Not complete:**", ""] + [f"- {text}" for text in result["missing"]]
+        lines += ["", "**Results incomplete:**", ""] + [f"- {text}" for text in result["missing"]]
     if result["failed"]:
         lines += ["", "**Failing:**", "", "| Test | Where | First seen |", "| --- | --- | --- |"]
         for test, (panic, ended) in sorted(result["failed"].items())[:ROWS]:
@@ -173,7 +200,7 @@ def read(folder):
         try:
             reports.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
-            print(f"{path.name}: not a report")
+            reports.append(None)  # counted as no job's report: red
     return reports
 
 
@@ -182,11 +209,15 @@ def main(arguments=None, call=gh):
     parser.add_argument("reports")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--run-url", required=True)
+    parser.add_argument("--package", required=True)
     parser.add_argument("--legs", type=int, required=True)
     parser.add_argument("--repo", default="horizon-rust/horizon")
     parser.add_argument("--dry-run", action="store_true", help="print what it would write, change nothing")
     args = parser.parse_args(arguments)
-    result = collect(read(args.reports), args.legs)
+    expected = expected_legs(args.package, args.legs)
+    if not all(expected.values()):
+        sys.exit(f"::error::{args.package} has no daily tests for some of {args.legs} jobs")
+    result = collect(read(args.reports), expected)
     issue = find_issue(call, args.repo)
     actions = plan(result, issue, args.commit, args.run_url, dt.datetime.now(dt.timezone.utc))
     for action, *text in actions:
@@ -194,7 +225,9 @@ def main(arguments=None, call=gh):
     if not args.dry_run:
         apply(actions, issue, args.repo, call)
     print(f"daily tests: {'red' if is_red(result) else 'green'}, {result['passed']} passed")
-    return 0
+    for text in result["missing"]:
+        print(f"::error::results incomplete: {text}")
+    return 1 if is_red(result) else 0
 
 
 if __name__ == "__main__":

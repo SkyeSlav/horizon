@@ -253,7 +253,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Finds nothing when the build failed: the summary then says that every job is missing.
+      # Finds nothing when the build failed: the summary then says so and fails.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -267,4 +267,4 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/reports"
           python3 tools/ci/daily_summary.py --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --run-url "$RUN_URL" \
-            --legs 8 "$RUNNER_TEMP/reports" | tee -a "$GITHUB_STEP_SUMMARY"
+            --package horizon-client --legs 8 "$RUNNER_TEMP/reports" | tee -a "$GITHUB_STEP_SUMMARY"
