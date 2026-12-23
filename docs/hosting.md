@@ -1380,8 +1380,8 @@ region's state on disk. A save that fails is logged (`the autosave failed`) and 
 `stop` brings no region home either: each region stops between two ticks, its players leave, are saved and sent away
 there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. The
 tasks the last ticks queued for a region or for the server run first, and what those queue, for up to five rounds; one
-queued for an entity does not. A
-save that drops any expected entities logs `regions: save lost entities` with per-entity diagnostics: please report it.
+queued for an entity does not. A save that drops any expected entities logs `regions: save lost entities` with
+per-entity diagnostics: please report it.
 
 **Entities on their way.** An entity that went through a portal is in neither level until the other side has loaded.
 From then until a save has it in its new level it is in one list for the whole server, whichever region has it, and
