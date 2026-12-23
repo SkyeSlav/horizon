@@ -2636,6 +2636,19 @@ impl BlockEntityRenderer {
                     VIEW_DISTANCE
                 };
                 if center.distance_squared(scene.camera) > distance * distance {
+                    // A sign's kept text is part of its section's buffer: take it out.
+                    if matches!(kind, Kind::Sign { .. })
+                        && let Some(cache) = cache.as_deref_mut()
+                        && let Ok(index) = active_entries.binary_search_by_key(
+                            &static_local_index(pos, section_min_y),
+                            |(index, _)| *index,
+                        )
+                    {
+                        active_entries.remove(index);
+                        cache.len -= 1;
+                        cache.mark_section_dirty(section);
+                        active_section_has_geometry = true;
+                    }
                     break 'draw;
                 }
                 if cache.is_none() {

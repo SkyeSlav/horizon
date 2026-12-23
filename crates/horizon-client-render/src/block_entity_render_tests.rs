@@ -2209,3 +2209,76 @@ fn sign_text_revision_skips_recomparison_and_invalidates_on_edit_and_pack_reload
     renderer.render(&direct_scene, [(pos, 0u32)].iter(), &mut out_none);
     assert_eq!(out_none.len(), out_a.len());
 }
+
+#[test]
+fn a_kept_sign_out_of_view_distance_leaves_its_sections_buffer() {
+    let renderer = BlockEntityRenderer {
+        kinds: vec![Kind::Sign {
+            hanging: false,
+            wall: false,
+            angle: 180.0,
+        }]
+        .into(),
+        ..Default::default()
+    };
+    let mut world = World::new(BlockStateId(0), 1);
+    let data = SignData {
+        front: SignText {
+            lines: ["text".into(), String::new(), String::new(), String::new()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for x in [0, 10] {
+        world
+            .block_entities
+            .insert((x, 64, 0), BlockEntity::Sign(data.clone()));
+    }
+    let sign = |p: [i32; 3]| match world.block_entities.get(&(p[0], p[1], p[2])) {
+        Some(BlockEntity::Sign(sign)) => Some(sign),
+        _ => None,
+    };
+    let glyph = |_: char| Glyph {
+        rect: Some(Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 0.0625,
+            v1: 0.0625,
+            w: 8,
+            h: 8,
+        }),
+        right: 8.0,
+        bottom: 8.0,
+        advance: 6.0,
+        ..Glyph::default()
+    };
+    let sprites = HashMap::new();
+    let defaults = SceneDefaults::default();
+    let blocks = [([0, 64, 0], 0u32), ([10, 64, 0], 0u32)];
+    let options = CacheOptions {
+        signs: true,
+        ..Default::default()
+    };
+    let kept = |camera_x: f64, frame: u64| {
+        let scene = Scene {
+            camera: DVec3::new(camera_x, 64.5, 0.5),
+            sign: &sign,
+            glyph: &glyph,
+            ..defaults.scene(&world, &sprites)
+        };
+        let (sections, _, _) = renderer.render_with_gpu_cache_options(
+            &scene,
+            blocks.iter(),
+            blocks.iter(),
+            options,
+            frame,
+            |_| Some(StaticSectionRevision::default()),
+            &mut Vec::new(),
+        );
+        sections.iter().map(|s| s.vertices.len()).sum::<usize>()
+    };
+    let both = kept(0.5, 1);
+    assert!(both > 0);
+    // 60 blocks from the first sign, 70 from the second.
+    assert_eq!(kept(-59.5, 2) * 2, both);
+}
