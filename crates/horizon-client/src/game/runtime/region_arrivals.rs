@@ -416,7 +416,7 @@ mod tests {
         let (with_rider, alone) = (trip(3, &[4]), trip(3, &[]));
         lands(&with_rider);
         lands(&with_rider);
-        assert_eq!(on_list(), [with_rider.clone()]);
+        assert_eq!(on_list(), std::slice::from_ref(&with_rider));
         lands(&alone);
         assert_eq!(on_list(), [with_rider.clone(), alone.clone()]);
 
