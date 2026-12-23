@@ -2768,6 +2768,10 @@ impl BlockEntityRenderer {
                     let entry = &mut active_entries[index].1;
                     entry.used = scene.game_time;
                     entry.validated_frame = frame_stamp;
+                    // Its text still matches: don't compare it again until a sign changes.
+                    if let Some(source) = &mut entry.sign {
+                        source.revision = scene.sign_revision;
+                    }
                     if cache_only {
                         break 'draw;
                     }

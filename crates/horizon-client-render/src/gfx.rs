@@ -4733,7 +4733,7 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let static_entities = |blend| {
+        let static_entities = |blend, fragment| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Static block entities"),
                 layout: Some(&static_entity_layout),
@@ -4754,7 +4754,7 @@ impl Renderer {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &static_entity_shader,
-                    entry_point: Some("fs_entity_unmarked"),
+                    entry_point: Some(fragment),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &linear_blend::frame_constants(frame_format, linear_light),
                         ..Default::default()
@@ -4937,8 +4937,8 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let static_entity_pipeline = static_entities(None);
-        let static_text_pipeline = static_entities(Some(alpha_blend));
+        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
+        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
         let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Energy swirls",
             cull_mode: None,
@@ -14900,7 +14900,7 @@ impl Renderer {
                             set = true;
                             external::set_entity_pipeline(
                                 &mut pass,
-                                entity_stage,
+                                entity_stage.map(|stage| stage.for_retained(blended)),
                                 pipeline,
                                 true,
                                 self.entity_quads.group(),
