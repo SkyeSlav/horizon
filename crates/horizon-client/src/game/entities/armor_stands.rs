@@ -2143,6 +2143,12 @@ impl Game<'_> {
             .state(self.world.block(p.x, p.y, p.z))
             .is_some_and(|s| s.name == "minecraft:brittle_ice");
         if brittle
+            && !self
+                .res
+                .items()
+                .entity_type_tags
+                .get("minecraft:does_not_break_brittle_ice")
+                .is_some_and(|kinds| kinds.contains("minecraft:armor_stand"))
             && self
                 .ui
                 .rules

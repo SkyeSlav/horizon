@@ -2330,6 +2330,12 @@ impl MotionWorld<'_, '_, '_> {
             // spawn protection.
             if !self.player.client_side
                 && under.is_some_and(|s| s.name == "minecraft:brittle_ice")
+                && !self.tag_items.is_some_and(|items| {
+                    items
+                        .entity_type_tags
+                        .get("minecraft:does_not_break_brittle_ice")
+                        .is_some_and(|kinds| kinds.contains("minecraft:player"))
+                })
                 && !self
                     .player
                     .spawn_protection
