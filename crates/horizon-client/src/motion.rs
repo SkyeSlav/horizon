@@ -2326,6 +2326,19 @@ impl MotionWorld<'_, '_, '_> {
                     )
                     .map_err(|e| e.to_string())?;
             }
+            // BrittleIceBlock.stepOn: the server's level only, and not inside
+            // spawn protection.
+            if !self.player.client_side
+                && under.is_some_and(|s| s.name == "minecraft:brittle_ice")
+                && !self
+                    .player
+                    .spawn_protection
+                    .is_some_and(|protection| protection.contains(on))
+            {
+                self.player.events.push(MotionEvent::Fall(
+                    crate::landing::FallEvent::BrittleIceStep { position: on },
+                ));
+            }
             // SlimeBlock.stepOn: a slow walk on slime drags the horizontal
             // speed (the client moves its own player, so not the server's copy).
             if slime && !damage_only && !self.player.shift_key_down {
