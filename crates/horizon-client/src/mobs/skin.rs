@@ -60,6 +60,8 @@ pub struct SkinModels {
     /// paired with a cached translucency bit once checked.
     items: FxHashMap<usize, (Arc<BakedItemModel>, Option<(StoredItem, Option<bool>)>)>,
     vertices: u32,
+    /// Counts the store's restarts: what [`Self::append`] returned holds while it stays.
+    epoch: u32,
     /// Whether the layers improved transparency would draw in its stages are
     /// posed here too (`gfx::Renderer::skins_tagged`; set each frame): the eyes
     /// render type's (spiders', endermen's...) as [`SkinJob::FLAT_MODEL`] draws, and
@@ -165,9 +167,28 @@ impl SkinModels {
         self.stored.clear();
         self.items.clear();
         self.vertices = 0;
+        self.epoch = self.epoch.wrapping_add(1);
         frame.new_model.clear();
         frame.base = 0;
         frame.reset = true;
+    }
+
+    /// Stores a fixed mesh (an item frame's model): its first vertex and count, good until
+    /// [`Self::epoch`] changes.
+    pub fn append(
+        &mut self,
+        frame: &mut SkinFrame,
+        vertices: impl IntoIterator<Item = SkinVertex>,
+    ) -> (u32, u32) {
+        let (first, before) = (self.vertices, frame.new_model.len());
+        frame.new_model.extend(vertices);
+        let count = (frame.new_model.len() - before) as u32;
+        self.vertices += count;
+        (first, count)
+    }
+
+    pub fn epoch(&self) -> u32 {
+        self.epoch
     }
 
     /// Returns the precomputed `Poses` reset table for `model` when it is
