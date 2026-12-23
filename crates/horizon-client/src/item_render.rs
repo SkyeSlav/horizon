@@ -498,6 +498,23 @@ fn grow_skin_bounds(bounds: &mut Option<(Vec3, Vec3)>, m: Mat4, (lo, hi): (Vec3,
     });
 }
 
+/// [`diffuse`] of each facing under `m`, in a stored vertex's axis order
+/// (`SkinVertex::axis`: East, Up, South, then their opposites). A face and its opposite share
+/// their normal but for the sign, so three normals are worked out, not six.
+fn axis_brightness(m: Mat4, lights: (Vec3, Vec3)) -> [f32; 6] {
+    let normals = FaceNormals::new(m);
+    let mut brightness = [0.0; 6];
+    for (axis, d) in [Direction::East, Direction::Up, Direction::South]
+        .into_iter()
+        .enumerate()
+    {
+        let normal = normals.transform(direction_vector(d));
+        brightness[axis] = diffuse(normal, lights);
+        brightness[axis + 3] = diffuse(-normal, lights);
+    }
+    brightness
+}
+
 fn emit_skinned_layer(
     runs: &[PlanRun],
     m: Mat4,
@@ -505,24 +522,12 @@ fn emit_skinned_layer(
     frame: &mut crate::gfx::entity_skin::SkinFrame,
 ) {
     use crate::gfx::entity_skin::{SkinJob, SkinPart};
-    // The axes' order in a stored vertex (`SkinVertex::axis`).
-    const AXES: [Direction; 6] = [
-        Direction::East,
-        Direction::Up,
-        Direction::South,
-        Direction::West,
-        Direction::Down,
-        Direction::North,
-    ];
     if runs.is_empty() {
         return;
     }
     // Each axis's diffuse light under this pose, once for all runs; a run's colours again only
     // when its tint differs from the last one's.
-    let brightness = lights.map_or([1.0; 6], |lights| {
-        let mut normals = FaceNormals::new(m);
-        AXES.map(|d| diffuse(normals.face(d), lights))
-    });
+    let brightness = lights.map_or([1.0; 6], |lights| axis_brightness(m, lights));
     let mut last: Option<(u32, [u32; 6])> = None;
     let overlay = u32::from(tier) << 16;
     for run in runs {
@@ -530,7 +535,13 @@ fn emit_skinned_layer(
             Some((color, colors)) if color == run.color => colors,
             // Skinned layers are cutout-only (`skin_plan` rejects translucent and foil ones),
             // so their vertex alpha is forced opaque like a cutout quad's.
-            _ => brightness.map(|b| cutout_vertex_color(scaled(run.color, b), false)),
+            _ => {
+                let mut colors = [0; 6];
+                for (color, b) in colors.iter_mut().zip(brightness) {
+                    *color = cutout_vertex_color(scaled(run.color, b), false);
+                }
+                colors
+            }
         };
         last = Some((run.color, colors));
         frame.jobs.push(SkinJob {
