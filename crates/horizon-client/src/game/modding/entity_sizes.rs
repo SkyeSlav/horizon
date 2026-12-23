@@ -789,10 +789,7 @@ impl Game<'_> {
                 .eyes_tracked()
                 .find(|e| e.0 == id)
                 .map(|(_, [x, y, z], _, _)| Vec3::new(x, y, z)),
-            "minecraft:ender_dragon" => self
-                .dragon
-                .get(id)
-                .map(|d| d.position),
+            "minecraft:ender_dragon" => self.dragon.get(id).map(|d| d.position),
             _ => self
                 .potions
                 .thrown
@@ -1516,6 +1513,8 @@ mod tests {
         .into();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
+                // The login made the player.
+                events.lock().unwrap().clear();
                 let pkt = add_entity_packet(game, 50, "minecraft:cow", [2.0, 65.0, 2.0]);
                 game.handle_packet(pkt).unwrap();
                 assert_eq!(

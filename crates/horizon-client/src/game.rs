@@ -4970,6 +4970,17 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|(h, (honey, _))| !h.bees.is_empty() || honey.is_some_and(|l| l > 0));
         let creative = self.creative;
+        // `DoublePlantBlock.playerWillDestroy` drops before the removal, while
+        // its loot table still finds the other half; its `playerDestroy` drops
+        // nothing more.
+        let double_plant = !creative
+            && self
+                .res
+                .behaviours()
+                .data(state)
+                .is(horizon_world::level::classes::Class::DoublePlant);
+        let plant_drops =
+            double_plant.then(|| self.block_loot_at(pos, state, held.as_ref(), None, None));
         // The block's parts first, then playerWillDestroy and Level.removeBlock.
         let (removed, state, harvest) =
             self.player_destroy_block_removal(pos, state, &facts, held.as_ref(), filled_hive);
@@ -4985,7 +4996,9 @@ impl Game<'_> {
                 if let Some(p) = self.player.as_mut() {
                     p.cause_food_exhaustion(0.005);
                 }
-                let stacks = self.block_loot_at(pos, state, held.as_ref(), loot_entity, implicit);
+                let stacks = plant_drops.unwrap_or_else(|| {
+                    self.block_loot_at(pos, state, held.as_ref(), loot_entity, implicit)
+                });
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
@@ -6274,7 +6287,7 @@ impl Game<'_> {
         self.mark_material(particles, "", particle);
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
-        // Where the renderer expands them (`HORIZON_PARTICLES_GPU`, `Renderer::expands_particles`),
+        // Where the renderer expands them (`Renderer::expands_particles`),
         // the camera-facing quads go to it as records instead of into `out`.
         let mut quads = std::mem::take(&mut self.particle_quads);
         let records = self
