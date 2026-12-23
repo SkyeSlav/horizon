@@ -124,7 +124,7 @@ impl Game<'_> {
         self.save_random_sequences();
         self.save_fight();
         self.save_wandering_trader();
-        self.save_portal_arrivals();
+        self.save_portal_arrivals(wait);
         if !self.keep_owner_files {
             self.save_stats();
             self.save_advancements();

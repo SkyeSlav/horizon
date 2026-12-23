@@ -1378,8 +1378,19 @@ wait (bounded by `HORIZON_REGION_WATCHDOG_MS`, logging a warning naming any regi
 resident region has finished writing and flushing that save round, so backups taken once the command succeeds see every
 region's state on disk. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server.
 `stop` brings no region home either: each region stops between two ticks, its players leave, are saved and sent away
-there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. A
+there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. What
+the last ticks queued for a region or for the server runs first. A
 save that drops any expected entities logs `regions: save lost entities` with per-entity diagnostics: please report it.
+
+**Entities on their way.** An entity that went through a portal is in neither level until the other side has loaded.
+Until it lands it is in one list for the whole server, whichever region has it, and every save and the stop write that
+list to `data/horizon_portal_arrivals.dat`. The list and the chunks are not written at one moment yet: a server killed in
+the middle of a save can still have an entity twice, or lose one that left after the list was written
+([#25473](https://github.com/horizon-rust/horizon/issues/25473)). An entity that walks into another region is handed over
+in memory and joins it at that region's next tick, one or two ticks later. It is lost if the region it left writes its old
+chunk in just that moment and the server is killed before the new region has saved. That gap is accepted: closing it would
+mean writing every crossing entity out as data. All this is about a killed server (`kill -9`, a crash); a power cut with
+`sync-chunk-writes=false` can lose more.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
 commands, menus, Input and Sneak events and payloads, their region's block and entity hooks, and `level_tick_pre`

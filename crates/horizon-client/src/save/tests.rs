@@ -7010,11 +7010,38 @@ fn queued_world_metadata_writes_land_in_order_and_flush() {
         tag: tag(n),
         atomic: false,
         remove_after_write: None,
+        set_on_failure: None,
     };
     let mut writes = DatWrites::default();
     writes.write(dat(1)).unwrap();
     writes.write(dat(2)).unwrap();
     writes.flush().unwrap();
+    assert_eq!(super::read_dat(&path), Some(tag(2)));
+}
+
+#[test]
+fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arrivals.dat");
+    let failed = Arc::new(AtomicBool::new(false));
+    let tag = |n| Tag::compound([("n", Tag::Int(n))]);
+    let dat = |n| LevelDat::durable(path.clone(), tag(n)).set_on_failure(Arc::clone(&failed));
+    let mut writes = DatWrites::default();
+    for n in 1..=2 {
+        writes.write(dat(n)).unwrap();
+        writes.flush().unwrap();
+        assert_eq!(super::read_dat(&path), Some(tag(n)));
+    }
+    let blocker = dir.path().join("arrivals.dat_new");
+    std::fs::create_dir(&blocker).unwrap();
+    writes.write(dat(3)).unwrap();
+    // The next file's success hides the error from the writer's own report.
+    let other = LevelDat::durable(dir.path().join("level.dat"), tag(0));
+    writes.write(other).unwrap();
+    writes.flush().unwrap();
+    assert!(failed.load(Ordering::Acquire));
     assert_eq!(super::read_dat(&path), Some(tag(2)));
 }
 
@@ -7031,6 +7058,7 @@ fn failed_world_metadata_write_stays_failed_until_a_later_write_succeeds() {
         tag: tag(n),
         atomic: false,
         remove_after_write: None,
+        set_on_failure: None,
     };
     let mut writes = DatWrites::default();
     writes.write(dat(1)).unwrap();
@@ -7062,6 +7090,7 @@ fn level_dat_remove_after_write_keeps_legacy_file_on_failure_and_drops_on_succes
             tag: Tag::compound([("n", Tag::Int(n))]),
             atomic: false,
             remove_after_write: None,
+            set_on_failure: None,
         }
         .remove_after_write(legacy.clone())
     };

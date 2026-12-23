@@ -1,0 +1,6 @@
+# Portal arrivals between the games of a server with regions (an autosave, a stop, a region the watchdog lets go), and
+# their file. Whole games on the prepared resources.
+horizon-client game::nether_portal::arrival_list_tests::a_stop_keeps_the_arrivals_and_runs_the_tasks_still_queued lib daily resources
+horizon-client game::nether_portal::arrival_list_tests::an_arrival_a_region_waits_to_land_survives_a_crash_after_the_autosave lib daily resources
+horizon-client game::nether_portal::arrival_list_tests::arrivals_of_a_region_the_watchdog_lets_go_land_once_though_it_wakes_up lib daily resources
+horizon-client game::nether_portal::arrival_list_tests::the_arrivals_file_is_never_replaced_by_one_with_less lib daily resources
