@@ -2938,18 +2938,25 @@ const LABEL: &str = "é"; struct AfterUnicode;
 
     const PARTS: &str = "horizon_lower::hidden::parts::";
 
-    #[test]
-    fn an_impl_moved_to_another_module_keeps_its_entries_and_compiles_from_outside() {
-        let kept = "use crate::other::Size;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
-        let moved = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } }\n";
-        let before = split_impl(&format!("{kept}{moved}"), "");
-        let after = split_impl(
-            &format!("{kept}mod parts;\n"),
-            &format!("use super::*;\n{moved}"),
+    const KEPT: &str = "use crate::other::Size;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
+    const MOVED: &str = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } }\n";
+
+    /// `KEPT` with `MOVED` in a module of its own, widened, and the entries it lists.
+    fn moved_impl() -> (Fixture, Vec<Internal>) {
+        let fixture = split_impl(
+            &format!("{KEPT}mod parts;\n"),
+            &format!("use super::*;\n{MOVED}"),
         );
-        let before = widen_with(&before.0, &[]).unwrap().entries;
         let list = [("internals.txt", format!("{PARTS}Thing\n"))];
-        let mut entries = widen_with(&after.0, &list).unwrap().entries;
+        let entries = widen_with(&fixture.0, &list).unwrap().entries;
+        (fixture, entries)
+    }
+
+    #[test]
+    fn an_impl_moved_to_another_module_keeps_its_entries() {
+        let before = split_impl(&format!("{KEPT}{MOVED}"), "");
+        let before = widen_with(&before.0, &[]).unwrap().entries;
+        let (_after, mut entries) = moved_impl();
         assert!(
             entries
                 .iter()
@@ -2957,7 +2964,12 @@ const LABEL: &str = "é"; struct AfterUnicode;
         );
         entries.retain(|entry| entry.path != "horizon_lower::hidden::parts");
         assert_eq!(before, entries);
+    }
 
+    #[test]
+    #[ignore = "daily"]
+    fn a_method_moved_to_another_module_compiles_from_outside() {
+        let (after, _) = moved_impl();
         // As a mod reaches it: the declared method's type, re-exported from the staged crate.
         let file = after.0.join("crates/horizon-lower/src/hidden.rs");
         let staged = fs::read_to_string(&file).unwrap();
