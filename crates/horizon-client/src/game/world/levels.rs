@@ -2530,6 +2530,12 @@ impl Game<'_> {
         }
     }
 
+    /// The save folder of every open level.
+    pub(in crate::game) fn level_saves(&self) -> impl Iterator<Item = &SaveDir> {
+        let parked = self.levels.parked.values().map(|level| &*level.save);
+        parked.chain([&*self.save])
+    }
+
     /// Forget every level's failed entity reads. Only once no save can
     /// follow: a closing that precedes the final save (a failed or crashing
     /// stop saves afterwards, in `finish_server_save`) must keep its marks

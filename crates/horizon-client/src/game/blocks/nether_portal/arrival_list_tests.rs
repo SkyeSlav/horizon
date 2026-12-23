@@ -338,3 +338,140 @@ fn the_arrivals_file_is_never_replaced_by_one_with_less() {
         assert_eq!(std::fs::read(kept).unwrap(), b"not NBT");
     });
 }
+
+/// The region is the server's only one in this level.
+fn resident(server: &mut Game<'_>, region: Box<Game<'static>>, shared: Arc<SetShared>) {
+    let set = ResidentSet {
+        games: vec![Slot::new(region, REGION)],
+        lent: Default::default(),
+        shared,
+    };
+    server.regions.resident.insert(server.dim, set);
+}
+
+/// An autosave has begun, and the region comes home before it has written its part. Then the server dies.
+#[test]
+#[ignore = "daily"]
+fn an_arrival_in_a_region_that_came_home_before_its_save_is_kept() {
+    with_region(|server, mut region, shared| {
+        let uuid = cow_leaves(server, 930, server.dim);
+        server.route_portal_arrivals(Some(&shared));
+        region.run_region_tasks();
+        light_the_exit(&mut region);
+        region.land_portal_arrivals();
+        assert_eq!(cows(&region, uuid), 1);
+        resident(server, region, shared);
+        server.save_game_with(false).unwrap();
+        server.land_residents();
+        assert_eq!(cows(server, uuid), 1);
+        assert_eq!(on_the_disk(server, uuid), 0);
+        server.finish_arrivals_save();
+        save(server);
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+        server.save_game().unwrap();
+        assert_eq!(on_the_disk(server, uuid), 1);
+        assert_eq!(on_their_way(server, &[uuid]), [false]);
+    });
+}
+
+/// An autosave only queues its records: the writer refuses one after the save has returned.
+#[test]
+#[ignore = "daily"]
+fn an_arrival_is_kept_until_the_writer_has_taken_the_whole_save() {
+    for in_region in [false, true] {
+        with_region(move |server, mut region, shared| {
+            let uuid = cow_leaves(server, 930, server.dim);
+            if in_region {
+                server.route_portal_arrivals(Some(&shared));
+                region.run_region_tasks();
+                light_the_exit(&mut region);
+                region.land_portal_arrivals();
+                resident(server, region, shared);
+            } else {
+                light_the_exit(server);
+                server.land_portal_arrivals();
+            }
+            let record = |tag| vec![((40, 40), vec![Tag::compound([("example:tag", tag)])])];
+            server.save.save_entities_later(record(Tag::End)).unwrap();
+            server.save_game_with(false).unwrap();
+            if in_region {
+                let ask = server.save_ask();
+                let set = server.regions.resident.get_mut(&server.dim).unwrap();
+                let region = set.games[0].game.as_deref_mut().unwrap();
+                region.take_save_ask(ask);
+                region.save_region_if_due();
+            }
+            server.save.flush().unwrap();
+            assert!(!server.finish_arrivals_save(), "region: {in_region}");
+            save(server);
+            assert_eq!(on_their_way(server, &[uuid]), [true]);
+
+            server
+                .save
+                .save_entities_later(record(Tag::Int(1)))
+                .unwrap();
+            server.save.flush().unwrap();
+            assert!(server.finish_arrivals_save(), "region: {in_region}");
+            save(server);
+            assert_eq!(on_their_way(server, &[uuid]), [false]);
+            assert_eq!(on_the_disk(server, uuid), 1);
+        });
+    }
+}
+
+/// An item lands while a save runs and joins a stack there before the region writes its part: no UUID tells
+/// afterwards that the save has it.
+#[test]
+#[ignore = "daily"]
+fn an_item_that_lands_before_its_regions_part_of_a_save_is_in_that_save_only() {
+    use horizon_client::entities::{ItemCells, merge_with_neighbours};
+    use horizon_client::items::ItemStack;
+    with_region(|server, mut region, shared| {
+        light_the_exit(&mut region);
+        let mut arrives = |server: &mut Game<'_>, region: &mut Game<'_>, count| {
+            let stack = ItemStack::new("minecraft:stick", count);
+            server.spawn_item_own(stack, [40.5, 64.0, -24.5], 0);
+            let id = server.dropped.last().unwrap().id;
+            let exit = BlockPos::new(8, 70, 8);
+            let plan = Plan::end_portal(Dim::End, server.dim, exit, 0.25, 0.25);
+            let (tag, state) = server.take_lone_traveller(id).unwrap();
+            let state = TransferredArrivalState::Entity(state);
+            server.queue_arrival(plan, tag, Some(state), None, false);
+            server.route_portal_arrivals(Some(&shared));
+            region.run_region_tasks();
+        };
+        arrives(server, &mut region, 5);
+        region.land_portal_arrivals();
+        arrives(server, &mut region, 3);
+        resident(server, region, Arc::clone(&shared));
+        server.save_game_with(false).unwrap();
+        let ask = server.save_ask();
+        let set = server.regions.resident.get_mut(&server.dim).unwrap();
+        let region = set.games[0].game.as_deref_mut().unwrap();
+        region.land_portal_arrivals();
+        let mut items = region.dropped.lift();
+        let (mut removed, mut cells) = ([false; 2], ItemCells::new(&items));
+        merge_with_neighbours(&mut items, &mut removed, &mut cells, 1, false, &|_| 64);
+        let mut removed = removed.into_iter();
+        items.retain(|_| !removed.next().unwrap());
+        region.put_back_dropped(items);
+        let counts: Vec<_> = region.dropped.iter().map(|d| d.stack.count).collect();
+        assert_eq!(counts, [8]);
+        region.take_save_ask(ask);
+        region.save_region_if_due();
+        server.save.flush().unwrap();
+        assert!(server.finish_arrivals_save());
+        save(server);
+
+        let mut opened = regions_tests::spare_game(server);
+        opened.world_root = server.world_root.clone();
+        opened.load_portal_arrivals();
+        assert!(opened.portals.arrivals.is_empty(), "three of them again");
+        let saved = server.save.try_load_entities(0, 0).unwrap();
+        let sticks = saved.iter().filter_map(|tag| {
+            let item = tag.get("Item")?;
+            horizon_client::save::number(item.get("count"))
+        });
+        assert_eq!(sticks.sum::<i64>(), 8);
+    });
+}

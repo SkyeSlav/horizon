@@ -347,6 +347,10 @@ impl Game<'_> {
             };
             if let Some(round) = region_round {
                 startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
+                for save in self.level_saves() {
+                    // What fails shows in `finish_arrivals_save` and in the checks below.
+                    let _ = save.flush();
+                }
                 // An entity may have landed in a region between that region's save and the file above.
                 self.finish_arrivals_save();
                 self.save_portal_arrivals(true);

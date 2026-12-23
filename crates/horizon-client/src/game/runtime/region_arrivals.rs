@@ -8,7 +8,8 @@
 //! Each entry has a ticket, which its arrival carries. A game lands an arrival only by claiming its entry
 //! ([`ArrivalList::claim`]), so it lands once, and says when the entity is in the level ([`ArrivalList::landed`]).
 //! The entry goes when a save that began after that is complete, the server's part and every region's
-//! ([`ArrivalList::saved`]): until then the entity may be in no chunk on the disk.
+//! ([`ArrivalList::saved`]): until then the entity may be in no chunk on the disk. A region writes its part of a save
+//! some ticks after the save began, with what has landed there by then ([`ArrivalList::written`]).
 //!
 //! When the watchdog lets a region go, what that region had not landed gets new tickets for the server's game
 //! ([`ArrivalList::take_over`]): the old copies, in a game that may still wake up, are worth nothing. What it had
@@ -225,8 +226,23 @@ impl ArrivalList {
         state.saves
     }
 
-    /// Every game has written its entities since the save with this number began: what had landed before is with
-    /// them, and off the list.
+    /// The region `game` has just queued all its entities for writing: what has landed in it is in the last save that
+    /// began, whichever part of the world still misses. One of them that has left for another region since is in that
+    /// one's part of the save (`Game::adopt_parcel`).
+    pub(super) fn written(&self, game: RegionId) {
+        let mut state = self.lock();
+        let before = state.saves.saturating_sub(1);
+        for entry in state.entries.values_mut() {
+            if let Stage::Landed(since) = &mut entry.stage
+                && entry.holder == Some(game)
+            {
+                *since = before.min(*since);
+            }
+        }
+    }
+
+    /// Every game has written its entities since the save with this number began, and all of it is on the disk: what
+    /// had landed before is with them, and off the list.
     pub(super) fn saved(&self, save: u64) {
         let mut state = self.lock();
         if state.kept {
@@ -419,6 +435,16 @@ mod tests {
         assert_eq!(on_list(), std::slice::from_ref(&with_rider));
         lands(&alone);
         assert_eq!(on_list(), [with_rider.clone(), alone.clone()]);
+
+        // A rider that got on in between is with it. The same after a restart, from the file.
+        let restarted = ArrivalList::default();
+        let saved = trip(5, &[]);
+        for ticket in restarted.load(0, vec![saved], Vec::new()) {
+            assert!(restarted.claim(ticket, None));
+            restarted.landed(ticket, None);
+        }
+        restarted.leave(0, Some(trip(5, &[6])), None);
+        assert_eq!(restarted.to_save(), Some(vec![trip(5, &[6])]));
 
         // What a game could not save stays.
         list.keep_landed();

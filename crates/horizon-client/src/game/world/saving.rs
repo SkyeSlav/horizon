@@ -523,6 +523,10 @@ impl Game<'_> {
                     self.restore_failed_chunks();
                     self.save.ensure_durable()?;
                     self.check_player_saves()?;
+                    if self.finish_arrivals_save() {
+                        self.save_portal_arrivals(false);
+                        return Ok(false);
+                    }
                     self.check_portal_arrivals_saved()?;
                     self.message = Some(("Saved the game".into(), Instant::now()));
                     Ok(true)

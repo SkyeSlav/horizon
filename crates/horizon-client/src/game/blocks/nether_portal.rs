@@ -2670,13 +2670,23 @@ impl Game<'_> {
         self.finish_arrivals_save();
     }
 
-    /// Takes what a save has in its new level off the list, once every region has written its part. Whether that
-    /// was now: the file is to be written again then.
+    /// A region that wrote its part of the save rounds up to `saved` comes home. When the open save still waits for
+    /// it, that save is never complete: what landed waits for the next one.
+    pub(super) fn arrivals_region_home(&mut self, saved: u64) {
+        if (self.portals.saving).is_some_and(|(_, round)| saved < round) {
+            self.portals.saving = None;
+        }
+    }
+
+    /// Takes what a save has in its new level off the list, once every region has written its part and the writers
+    /// have it all on the disk. Whether that was now: the file is to be written again then.
     pub(super) fn finish_arrivals_save(&mut self) -> bool {
         let Some((save, round)) = self.portals.saving else {
             return false;
         };
-        if !self.regions_have_saved(round) {
+        if !self.regions_have_saved(round)
+            || !self.level_saves().all(|save| save.settled())
+        {
             return false;
         }
         self.portals.saving = None;
