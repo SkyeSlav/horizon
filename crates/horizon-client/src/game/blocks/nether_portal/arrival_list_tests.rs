@@ -70,6 +70,14 @@ fn cows(game: &Game<'_>, uuid: Uuid) -> usize {
     game.mobs.iter().filter(has).count()
 }
 
+/// How many copies of it the saved chunk of the exit has.
+fn on_the_disk(game: &Game<'_>, uuid: Uuid) -> usize {
+    game.save.flush().unwrap();
+    let saved = game.save.try_load_entities(0, 0).unwrap();
+    let same = |tag: &&Tag| horizon_client::entity_nbt::uuid(tag) == Some(uuid);
+    saved.iter().filter(same).count()
+}
+
 /// The chunks around the exit are there and lit.
 fn light_the_exit(game: &mut Game<'_>) {
     for z in -1..=1 {
@@ -96,12 +104,94 @@ fn an_arrival_a_region_waits_to_land_survives_a_crash_after_the_autosave() {
         assert!(!server.arrival_pending(uuid) && region.arrival_pending(uuid));
         save(server);
         assert_eq!(on_their_way(server, &[uuid]), [true]);
-        // Once it has landed it is in the region's entities, and not in the next file.
+        // The region writes its part of a save, the cow lands, and only then the server writes the list.
         light_the_exit(&mut region);
+        region.save_entities(true).unwrap();
         region.land_portal_arrivals();
         assert_eq!(cows(&region, uuid), 1);
         save(server);
+        assert_eq!(on_the_disk(server, uuid), 0);
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+        // The next save has it with the region's entities.
+        let set = ResidentSet {
+            games: vec![Slot::new(region, REGION)],
+            lent: Default::default(),
+            shared,
+        };
+        server.regions.resident.insert(server.dim, set);
+        server.save_game().unwrap();
+        assert_eq!(on_the_disk(server, uuid), 1);
         assert_eq!(on_their_way(server, &[uuid]), [false]);
+    });
+}
+
+/// Fails as the first entity joins the level.
+#[derive(Default)]
+struct FailsOnJoin(Arc<AtomicU32>);
+#[mod_api::horizon_mod]
+impl mod_api::Hooks for FailsOnJoin {
+    fn entity_join_level(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        _: &mut mod_api::EntityJoinLevelEvent<'_>,
+    ) -> mod_api::Flow {
+        assert!(
+            self.0.fetch_add(1, Ordering::Relaxed) > 0,
+            "test: the region fails"
+        );
+        mod_api::Flow::Continue
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_arrival_whose_region_fails_as_it_lands_is_the_servers_again() {
+    with_region(|server, mut region, shared| {
+        let uuid = cow_leaves(server, 930, server.dim);
+        server.route_portal_arrivals(Some(&shared));
+        region.run_region_tasks();
+        light_the_exit(&mut region);
+        let calls = Arc::new(AtomicU32::new(0));
+        let failing = Box::new(FailsOnJoin(Arc::clone(&calls)));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("fails-on-join", failing)].into();
+        mod_platform::testing::with_mods(mods, || {
+            mod_api::__private::mark_game_thread();
+            let lands = std::panic::AssertUnwindSafe(|| region.land_portal_arrivals());
+            std::panic::catch_unwind(lands).unwrap_err();
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let slot = Slot::new(region, REGION);
+        let mut set = ResidentSet {
+            games: vec![slot],
+            lent: Default::default(),
+            shared,
+        };
+        let failed = set.games[0].game.take();
+        server.let_region_go(&mut set, 0, failed, "its tick failed (test)");
+        save(server);
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
+        light_the_exit(server);
+        server.land_portal_arrivals();
+        assert_eq!(cows(server, uuid), 1);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_save_whose_arrivals_file_is_not_written_fails() {
+    with_region(|server, _region, _| {
+        server.load_portal_arrivals();
+        let uuid = cow_leaves(server, 930, Dim::Nether);
+        // No rename replaces a folder.
+        std::fs::create_dir_all(file(server).join("in the way")).unwrap();
+        for _ in 0..2 {
+            let error = server.save_game().unwrap_err().to_string();
+            assert!(error.contains("horizon_portal_arrivals.dat"), "{error}");
+        }
+        assert!(server.world_root.join("level.dat").exists());
+        std::fs::remove_dir_all(file(server)).unwrap();
+        server.save_game().unwrap();
+        assert_eq!(on_their_way(server, &[uuid]), [true]);
     });
 }
 
@@ -193,14 +283,14 @@ fn arrivals_of_a_region_the_watchdog_lets_go_land_once_though_it_wakes_up() {
             server.land_portal_arrivals();
             assert_eq!((cows(server, held), cows(server, queued)), (1, 1));
         }
-        save(server);
+        server.save_game().unwrap();
         assert_eq!(on_their_way(server, &[held, queued]), [false; 2]);
         std::mem::forget(region);
     });
 }
 
-/// A file from before the source fields loads, an entry this build has no level for goes back into the file, and a
-/// file that does not read is kept beside the new one.
+/// A file from before the source fields loads, an entry whose level does not read or is not there goes back into the
+/// file, and a file that does not read is kept beside the new one.
 #[test]
 #[ignore = "daily"]
 fn the_arrivals_file_is_never_replaced_by_one_with_less() {
@@ -208,10 +298,12 @@ fn the_arrivals_file_is_never_replaced_by_one_with_less() {
         let old = cow_leaves(server, 930, server.dim);
         let mut entry = arrival_tag(&server.portals.arrivals[0]);
         let known = entry.clone();
-        if let Tag::Compound(fields) = &mut entry {
-            fields.insert("dimension".into(), Tag::Int(3));
+        let mut elsewhere = entry.clone();
+        if let (Tag::Compound(a), Tag::Compound(b)) = (&mut entry, &mut elsewhere) {
+            a.insert("dimension".into(), Tag::Int(3));
+            b.insert("dimension".into(), Tag::String("removed_mod:moon".into()));
         }
-        let entries = Tag::List(vec![known, entry.clone()]);
+        let entries = Tag::List(vec![known, entry.clone(), elsewhere.clone()]);
         let root = Tag::compound([("arrivals", entries)]);
         horizon_client::save::write_dat(&file(server), root).unwrap();
 
@@ -225,6 +317,7 @@ fn the_arrivals_file_is_never_replaced_by_one_with_less() {
             panic!("no list");
         };
         assert!(entries.contains(&entry), "the unknown entry is gone");
+        assert!(entries.contains(&elsewhere), "the removed level's is gone");
         let left = entries
             .iter()
             .find(|e| e.get("from_dimension").is_some())

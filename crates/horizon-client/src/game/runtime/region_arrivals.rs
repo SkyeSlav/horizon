@@ -2,20 +2,24 @@
 //!
 //! An entity that goes through a portal has left one level and is not in the other yet. It waits in memory, in the
 //! game that will land it or in a queue on the way to that game, so no chunk holds it. [`ArrivalList`] holds it as
-//! saved data from the moment it leaves until it lands, whichever game or queue has it, and the server's game
-//! writes the list to `data/horizon_portal_arrivals.dat` with every save and at a stop.
+//! saved data from the moment it leaves until a save has it in its new level, whichever game or queue has it, and the
+//! server's game writes the list to `data/horizon_portal_arrivals.dat` with every save and at a stop.
 //!
-//! Each entry has a ticket, which its arrival carries. A game lands an arrival only by taking its entry off the
-//! list ([`ArrivalList::land`]), so it lands once. When the watchdog lets a region go, what that region held gets
-//! new tickets for the server's game ([`ArrivalList::take_over`]): the old copies, in a game that may still wake up,
-//! are worth nothing.
+//! Each entry has a ticket, which its arrival carries. A game lands an arrival only by claiming its entry
+//! ([`ArrivalList::claim`]), so it lands once, and says when the entity is in the level ([`ArrivalList::landed`]).
+//! The entry goes when a save that began after that is complete, the server's part and every region's
+//! ([`ArrivalList::saved`]): until then the entity may be in no chunk on the disk.
+//!
+//! When the watchdog lets a region go, what that region had not landed gets new tickets for the server's game
+//! ([`ArrivalList::take_over`]): the old copies, in a game that may still wake up, are worth nothing. What it had
+//! landed goes with it, as the rest of what the region did since its last save.
 //!
 //! The entries and the queues are under one lock, so an arrival is never between them. The lock order is that of
 //! every queue: the queue's lock, then the map of merged regions ([`Tasks::goes_to`](super::region_tasks::Tasks)).
 //! Nothing else is locked under it. A tick without arrivals takes neither.
 use super::nether_portal::ArrivalParcel;
 use super::region_map::RegionId;
-use horizon_core::fast_hash::FxHashMap;
+use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::nbt::Tag;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -30,6 +34,30 @@ struct Entry {
     saved: Option<Tag>,
     /// The game that has it (None: it is queued for one).
     holder: Option<RegionId>,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// In a queue, or in a game that waits for its exit.
+    Waiting,
+    /// A game is putting it into its level: no other may. With the number of the last save that had begun then.
+    Landing(u64),
+    /// It is in its level, and in every save that began after the one with this number.
+    Landed(u64),
+}
+
+/// The entities of an entry: the one that travels and all that ride it.
+fn travellers(saved: &Tag) -> FxHashSet<[i32; 4]> {
+    let mut all = FxHashSet::default();
+    if let Some(entity) = saved.get("entity") {
+        super::persist::collect_tag_uuids(entity, &mut all);
+    }
+    all
+}
+
+fn traveller(saved: &Tag) -> Option<[i32; 4]> {
+    horizon_client::entity_nbt::uuid(saved.get("entity")?)
 }
 
 #[derive(Default)]
@@ -38,17 +66,49 @@ struct State {
     entries: BTreeMap<Ticket, Entry>,
     /// Arrivals sent to a game that has not taken them yet, oldest first.
     queues: FxHashMap<RegionId, Vec<ArrivalParcel>>,
-    /// What the file held that this build cannot read: written back as it was.
+    /// What the file held that this world cannot place: written back as it was.
     unknown: Vec<Tag>,
+    /// How many saves have begun.
+    saves: u64,
+    /// The entries that have landed, by the entity that travelled.
+    landed: FxHashMap<[i32; 4], Ticket>,
+    /// A part of the world could not be saved: what has landed stays in the file.
+    kept: bool,
 }
 
 impl State {
     fn enter(&mut self, holder: RegionId, saved: Option<Tag>) -> Ticket {
         self.last += 1;
         let ticket = Ticket(self.last);
-        let holder = Some(holder);
-        self.entries.insert(ticket, Entry { saved, holder });
+        let entry = Entry {
+            saved,
+            holder: Some(holder),
+            stage: Stage::Waiting,
+        };
+        self.entries.insert(ticket, entry);
         ticket
+    }
+
+    fn remove(&mut self, ticket: Ticket) -> Option<Entry> {
+        let entry = self.entries.remove(&ticket)?;
+        if let Some(uuid) = entry.saved.as_ref().and_then(traveller)
+            && self.landed.get(&uuid) == Some(&ticket)
+        {
+            self.landed.remove(&uuid);
+        }
+        Some(entry)
+    }
+
+    /// An entity that leaves as `saved` makes its last landing old news, unless somebody got off it since: they may
+    /// be in no other place on the disk.
+    fn leaves_again(&mut self, saved: &Tag) {
+        let Some(&old) = traveller(saved).and_then(|uuid| self.landed.get(&uuid)) else {
+            return;
+        };
+        let was = self.entries.get(&old).and_then(|e| e.saved.as_ref());
+        if was.is_some_and(|was| travellers(was).is_subset(&travellers(saved))) {
+            self.remove(old);
+        }
     }
 
     /// `parcel` without the arrivals that are no longer on the list; the others are `holder`'s now.
@@ -68,8 +128,10 @@ pub(super) struct ArrivalList {
     state: Mutex<State>,
     /// Parcels in the queues: a tick with none takes no lock.
     queued: AtomicUsize,
-    /// The list is not what the file holds. A write that fails sets it again.
-    changed: Arc<AtomicBool>,
+    /// The list is not what the file holds.
+    changed: AtomicBool,
+    /// The last write of the file failed.
+    failed: Arc<AtomicBool>,
 }
 
 fn let_go(abandoned: Option<&AtomicBool>) -> bool {
@@ -98,18 +160,93 @@ impl ArrivalList {
             return Ticket::default();
         }
         self.change();
+        if let Some(saved) = &saved {
+            state.leaves_again(saved);
+        }
         state.enter(holder, saved)
     }
 
-    /// The arrival with this ticket lands now, in the game that asks. False when it is not that game's to land.
-    pub(super) fn land(&self, ticket: Ticket, abandoned: Option<&AtomicBool>) -> bool {
+    /// The game that asks lands the arrival with this ticket now. False when it is not that game's to land.
+    pub(super) fn claim(&self, ticket: Ticket, abandoned: Option<&AtomicBool>) -> bool {
         let mut state = self.lock();
+        let state = &mut *state;
         // Read under the lock: `take_over` comes after the watchdog's mark, so what is left here is taken over.
-        if let_go(abandoned) || state.entries.remove(&ticket).is_none() {
+        if let_go(abandoned) {
             return false;
         }
-        self.change();
-        true
+        match state.entries.get_mut(&ticket) {
+            Some(entry) if entry.stage == Stage::Waiting => {
+                entry.stage = Stage::Landing(state.saves);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The claimed arrival with this ticket is in its level now. In a game the watchdog let go it is not: another
+    /// one takes it over.
+    pub(super) fn landed(&self, ticket: Ticket, abandoned: Option<&AtomicBool>) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        if let_go(abandoned) {
+            return;
+        }
+        let Some(entry) = state.entries.get_mut(&ticket) else {
+            return;
+        };
+        let Stage::Landing(since) = entry.stage else {
+            return;
+        };
+        entry.stage = Stage::Landed(since);
+        match &entry.saved {
+            Some(saved) => {
+                if let Some(uuid) = traveller(saved) {
+                    state.landed.insert(uuid, ticket);
+                }
+            }
+            None => {
+                state.entries.remove(&ticket);
+            }
+        }
+    }
+
+    /// The arrival with this ticket is discarded: it lands nowhere.
+    pub(super) fn discard(&self, ticket: Ticket, abandoned: Option<&AtomicBool>) {
+        let mut state = self.lock();
+        if !let_go(abandoned) && state.remove(ticket).is_some() {
+            self.change();
+        }
+    }
+
+    /// A save of the world begins: its number. What lands from now on may not be in it.
+    pub(super) fn begin_save(&self) -> u64 {
+        let mut state = self.lock();
+        state.saves += 1;
+        state.saves
+    }
+
+    /// Every game has written its entities since the save with this number began: what had landed before is with
+    /// them, and off the list.
+    pub(super) fn saved(&self, save: u64) {
+        let mut state = self.lock();
+        if state.kept {
+            return;
+        }
+        let done: Vec<Ticket> = (state.entries.iter())
+            .filter(|(_, entry)| matches!(entry.stage, Stage::Landed(since) if since < save))
+            .map(|(&ticket, _)| ticket)
+            .collect();
+        for ticket in &done {
+            state.remove(*ticket);
+        }
+        if !done.is_empty() {
+            self.change();
+        }
+    }
+
+    /// A game could not write its entities and will not try again: from now on no save is complete.
+    pub(super) fn keep_landed(&self) {
+        self.lock().kept = true;
     }
 
     /// `parcel` handed to the game `holder` directly, with both games at rest.
@@ -149,25 +286,27 @@ impl ArrivalList {
         }
     }
 
-    /// The watchdog let the region `gone` go: what it still held, as saved, with new tickets for the game `to`.
+    /// The watchdog let the region `gone` go: what it had not landed, as saved, with new tickets for the game `to`.
     /// Called after [`Self::merge`], when nothing can be queued for `gone` any more.
     pub(super) fn take_over(&self, gone: RegionId, to: RegionId) -> Vec<(Ticket, Tag)> {
         let mut state = self.lock();
         let held: Vec<Ticket> = (state.entries.iter())
-            .filter(|(_, entry)| entry.holder == Some(gone))
+            .filter(|(_, entry)| {
+                entry.holder == Some(gone) && !matches!(entry.stage, Stage::Landed(_))
+            })
             .map(|(&ticket, _)| ticket)
             .collect();
         let mut out = Vec::new();
         for ticket in held {
             // One a mod keeps out of saves is only in the lost game: it goes with it.
-            if let Some(saved) = state.entries.remove(&ticket).and_then(|e| e.saved) {
+            if let Some(saved) = state.remove(ticket).and_then(|e| e.saved) {
                 out.push((state.enter(to, Some(saved.clone())), saved));
             }
         }
         out
     }
 
-    /// The saved arrivals `known`, read from the file for the game `holder`, and those this build cannot read.
+    /// The saved arrivals `known`, read from the file for the game `holder`, and those this world cannot place.
     pub(super) fn load(&self, holder: RegionId, known: Vec<Tag>, unknown: Vec<Tag>) -> Vec<Ticket> {
         let mut state = self.lock();
         state.unknown.extend(unknown);
@@ -176,9 +315,15 @@ impl ArrivalList {
             .collect()
     }
 
-    /// Everything the file has to hold, when that has changed since the last call.
+    /// Takes what this world could not place, to read it again: [`Self::load`] gives it back.
+    pub(super) fn take_unknown(&self) -> Vec<Tag> {
+        std::mem::take(&mut self.lock().unknown)
+    }
+
+    /// Everything the file has to hold, when that has changed since the last call or was not written.
     pub(super) fn to_save(&self) -> Option<Vec<Tag>> {
-        if !self.changed.swap(false, Ordering::AcqRel) {
+        let changed = self.changed.swap(false, Ordering::AcqRel);
+        if !self.failed.swap(false, Ordering::AcqRel) && !changed {
             return None;
         }
         let state = self.lock();
@@ -186,17 +331,24 @@ impl ArrivalList {
         Some(entries.chain(&state.unknown).cloned().collect())
     }
 
-    /// Set again by a write that failed, so that the next save tries again.
-    pub(super) fn changed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.changed)
+    /// To be set by a write of the file that fails. The next save tries again.
+    pub(super) fn failed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.failed)
+    }
+
+    /// Whether the last write of the file failed.
+    pub(super) fn write_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     /// The world starts over: nobody is on their way any more.
     pub(super) fn clear(&self) {
         let mut state = self.lock();
-        state.entries.clear();
-        state.queues.clear();
-        state.unknown.clear();
+        *state = State {
+            last: state.last,
+            saves: state.saves,
+            ..State::default()
+        };
         self.queued.store(0, Ordering::Release);
         self.change();
     }
@@ -215,7 +367,7 @@ mod tests {
         let saved = Tag::Int(1);
         let old = list.leave(7, Some(saved.clone()), Some(&abandoned));
         abandoned.store(true, Ordering::Release);
-        assert!(!list.land(old, Some(&abandoned)));
+        assert!(!list.claim(old, Some(&abandoned)));
         let late = list.leave(7, Some(Tag::Int(2)), Some(&abandoned));
         list.merge(7, 0);
         let taken = list.take_over(7, 0);
@@ -224,11 +376,53 @@ mod tests {
         };
         assert_eq!(tag, &saved);
         for ticket in [old, late] {
-            assert!(!list.land(ticket, None), "a copy of the region's landed");
+            assert!(!list.claim(ticket, None), "a copy of the region's landed");
         }
         assert_eq!(list.to_save(), Some(vec![saved]));
-        assert!(list.land(*new, None));
-        assert!(!list.land(*new, None), "it landed twice");
-        assert_eq!(list.to_save(), Some(Vec::new()));
+        assert!(list.claim(*new, None));
+        assert!(!list.claim(*new, None), "it landed twice");
+    }
+
+    fn trip(entity: i32, riders: &[i32]) -> Tag {
+        let uuid = |n| ("UUID", Tag::IntArray(vec![0, 0, 0, n]));
+        let riders = riders.iter().map(|&n| Tag::compound([uuid(n)])).collect();
+        let entity = Tag::compound([uuid(entity), ("Passengers", Tag::List(riders))]);
+        Tag::compound([("entity", entity)])
+    }
+
+    #[test]
+    fn a_landed_arrival_is_on_the_list_until_a_save_that_began_later_is_complete() {
+        let list = ArrivalList::default();
+        let lands = |saved: &Tag| {
+            let ticket = list.leave(7, Some(saved.clone()), None);
+            assert!(list.claim(ticket, None));
+            list.landed(ticket, None);
+        };
+        let on_list = || {
+            list.change();
+            list.to_save().unwrap()
+        };
+        let (before, during) = (trip(1, &[]), trip(2, &[]));
+        lands(&before);
+        let save = list.begin_save();
+        lands(&during);
+        assert_eq!(on_list(), [before, during.clone()]);
+        list.saved(save);
+        assert_eq!(on_list(), [during]);
+        list.saved(list.begin_save());
+        assert!(on_list().is_empty());
+
+        // It goes through another portal before any save: once is enough, unless its rider got off.
+        let (with_rider, alone) = (trip(3, &[4]), trip(3, &[]));
+        lands(&with_rider);
+        lands(&with_rider);
+        assert_eq!(on_list(), [with_rider.clone()]);
+        lands(&alone);
+        assert_eq!(on_list(), [with_rider.clone(), alone.clone()]);
+
+        // What a game could not save stays.
+        list.keep_landed();
+        list.saved(list.begin_save());
+        assert_eq!(on_list(), [with_rider, alone]);
     }
 }

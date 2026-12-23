@@ -47,6 +47,11 @@ const GATHER_TICKS: u64 = 40;
 /// sender can need.
 const MERGED_FOR: Duration = Duration::from_secs(600);
 
+/// [`MERGED_FOR`], or longer where a server allows its regions longer ticks.
+fn merges_kept_for() -> Duration {
+    MERGED_FOR.max(super::region_cell::hang_limit() * 2)
+}
+
 /// What a task does with its owner's game.
 pub(super) type Work = Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static>;
 
@@ -367,7 +372,7 @@ impl Tasks {
 
     /// Notes that `to` takes the place of `from`, and forgets the notes older than [`MERGED_FOR`].
     fn note_merged(&self, from: RegionId, to: RegionId, now: Instant) {
-        let kept = MERGED_FOR.max(super::region_cell::hang_limit() * 2);
+        let kept = merges_kept_for();
         let mut merged = lock(&self.merged);
         merged.retain(|_, (_, since)| now.saturating_duration_since(*since) < kept);
         // What went to `from` goes straight on.
@@ -416,6 +421,11 @@ impl Tasks {
         });
         self.queued.fetch_sub(out.len(), Ordering::Relaxed);
         out
+    }
+
+    /// How many tasks wait in the regions' queues and the server's, without those of entities.
+    pub(super) fn region_tasks(&self) -> usize {
+        lock(&self.regions).values().map(VecDeque::len).sum()
     }
 
     /// How many tasks wait in the queue of `region`.
@@ -1069,12 +1079,14 @@ mod tests {
     fn merged_regions_are_forgotten_in_time() {
         let tasks = Tasks::default();
         let start = Instant::now();
-        // A region ends every second for a day.
-        for second in 0..86_400u64 {
+        // A region ends every second, for ten times as long as each is remembered.
+        let kept = merges_kept_for().as_secs() + 1;
+        let end = 10 * kept;
+        for second in 0..end {
             tasks.note_merged(second + 1, SERVER, start + Duration::from_secs(second));
         }
-        assert!(lock(&tasks.merged).len() <= 600);
-        assert_eq!(tasks.goes_to(86_400), SERVER);
+        assert!(lock(&tasks.merged).len() as u64 <= kept);
+        assert_eq!(tasks.goes_to(end), SERVER);
     }
 
     #[test]

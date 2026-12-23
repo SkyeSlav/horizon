@@ -1985,6 +1985,9 @@ impl Game<'_> {
         // ClientLevel.tick: the sky flash fades in a frozen level too.
         self.tick_weather_effects();
         let _ = span("player_autosaves", || self.finish_player_autosaves(false));
+        if self.finish_arrivals_save() {
+            self.save_portal_arrivals(false);
+        }
         // MinecraftServer.tickServer's countdown, then autoSave: three
         // hundred seconds of ticks at the rate the server runs at now.
         self.ticks_until_autosave -= 1;

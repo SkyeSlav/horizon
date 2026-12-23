@@ -3176,6 +3176,7 @@ impl Game<'_> {
         // into the server's `stop_players`, and pull back any raids/fight returned on the final tick.
         for (dim, mut set) in parked {
             if dim != self.dim && self.enter_level(dim).is_err() {
+                self.regions.tasks.arrivals.keep_landed();
                 self.regions.resident.insert(dim, set);
                 continue;
             }
@@ -3231,7 +3232,10 @@ impl Game<'_> {
                 return;
             }
         }
-        log::warn!("regions: tasks queued for the stop were not all run");
+        let left = self.regions.tasks.region_tasks();
+        if left > 0 {
+            log::warn!("regions: {left} tasks queued during the stop were not run");
+        }
     }
 
     /// One region game's phases of the tick: the level's entities and blocks in its chunks, around its players.

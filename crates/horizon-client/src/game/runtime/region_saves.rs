@@ -181,6 +181,12 @@ impl Game<'_> {
         }
     }
 
+    /// Whether every region has written its part of save round `round`. One that stopped has written its last.
+    pub(super) fn regions_have_saved(&self, round: u64) -> bool {
+        let mut slots = (self.regions.resident.values()).flat_map(|set| &set.games);
+        slots.all(|slot| slot.stopped || slot.saved_round() >= round)
+    }
+
     /// Boundedly waits for every non-stopped resident region across all levels to complete save
     /// round `target_round` (bounded by the region watchdog limit). Logs a warning naming any
     /// region that failed, went away, or did not finish in time, without spinning on failed slots.
@@ -476,6 +482,7 @@ impl Game<'_> {
                 "a region of {} did not save at the stop: {e}",
                 self.dim.id()
             );
+            self.regions.tasks.arrivals.keep_landed();
             save_err = Some(e);
         }
         if self.region_write_allowed() {

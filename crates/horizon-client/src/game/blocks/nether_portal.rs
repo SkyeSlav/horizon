@@ -156,6 +156,11 @@ pub(super) struct Portals {
     /// has moved it on to since.
     pub(super) carried_at: HashMap<u32, Vec3>,
     loaded: bool,
+    /// Arrivals this game has put with the entities its next `spawn_loaded_entities` adds.
+    joining: Vec<super::region_arrivals::Ticket>,
+    /// A save the server's game has written its part of: its number on the server's list of arrivals, and the round
+    /// the regions were asked for.
+    saving: Option<(u64, u64)>,
     /// Why the saved arrivals did not read: their file is kept before a new one takes its name.
     unreadable: Option<String>,
     /// Per-chunk portal palette masks, kept across ticks (portal_sections).
@@ -361,7 +366,9 @@ fn arrival_from_tag(a: &Tag) -> Option<Arrival> {
         Some(Tag::Double(v)) => Some(f64::from_bits(*v)),
         _ => None,
     };
-    let dim = Dim::from_id(&horizon_client::save::text(a.get("dimension"))?);
+    // A level of a mod or a data pack that is not there now: the entity waits in the file until it is back.
+    let dim = horizon_client::save::text(a.get("dimension"))?;
+    let dim = Dim::exists(&dim).then(|| Dim::from_id(&dim))?;
     let (Some(x), Some(y), Some(z), Some(tag)) = (int("x"), int("y"), int("z"), a.get("entity"))
     else {
         return None;
@@ -2045,10 +2052,26 @@ impl Game<'_> {
         self.portals.arrivals.push(arrival);
     }
 
-    /// Takes the arrival with this ticket off the server's list, as it lands. False when another game has it now.
-    fn arrival_lands(&self, ticket: super::region_arrivals::Ticket) -> bool {
+    /// Claims the arrival with this ticket, to land it here. False when another game has it now.
+    fn claim_arrival(&self, ticket: super::region_arrivals::Ticket) -> bool {
         let abandoned = self.regions.abandoned.as_deref();
-        self.regions.tasks.arrivals.land(ticket, abandoned)
+        self.regions.tasks.arrivals.claim(ticket, abandoned)
+    }
+
+    /// The claimed arrival with this ticket is in the level.
+    pub(super) fn arrival_landed(&self, ticket: super::region_arrivals::Ticket) {
+        let abandoned = self.regions.abandoned.as_deref();
+        self.regions.tasks.arrivals.landed(ticket, abandoned);
+    }
+
+    fn discard_arrival(&self, ticket: super::region_arrivals::Ticket) {
+        let abandoned = self.regions.abandoned.as_deref();
+        self.regions.tasks.arrivals.discard(ticket, abandoned);
+    }
+
+    /// The arrivals among the loaded entities, taken with them: they have landed once those are in the level.
+    pub(super) fn take_joining_arrivals(&mut self) -> Vec<super::region_arrivals::Ticket> {
+        std::mem::take(&mut self.portals.joining)
     }
 
     /// The end of `Entity.handlePortal`'s teleport for an entity that left as an arrival (`arrivals` is how many
@@ -2193,7 +2216,7 @@ impl Game<'_> {
             let (at, motion, [yaw, pitch], pitch_turn) = if plan.end {
                 // The End exit column is known before rebuilding the platform.
                 if snowball && !self.tickets.levels().entity_ticking(cx, cz) {
-                    self.arrival_lands(ticket);
+                    self.discard_arrival(ticket);
                     continue;
                 }
                 // Relative.DELTA: the motion is kept.
@@ -2277,13 +2300,14 @@ impl Game<'_> {
                     }
                 }
             };
-            if !self.arrival_lands(ticket) {
+            if !self.claim_arrival(ticket) {
                 continue;
             }
             if snowball && !plan.end {
                 // Portal search may have chosen a different chunk from the estimate.
                 let (x, z) = Self::chunk_of(at);
                 if !self.tickets.levels().entity_ticking(x, z) {
+                    self.discard_arrival(ticket);
                     continue;
                 }
             }
@@ -2305,6 +2329,7 @@ impl Game<'_> {
                     self.native_joins_flush(false, 0);
                     self.native_entities_load(self.dim.id(), [key.0, key.1], 1);
                 }
+                self.arrival_landed(ticket);
                 continue;
             }
             super::persist::mark_fresh(&mut tag);
@@ -2321,13 +2346,16 @@ impl Game<'_> {
             if let Some(TransferredArrivalState::Entity(state)) = transferred {
                 self.spawn_teleported_entity(key, tag, Some(state));
                 self.native_entities_load(self.dim.id(), [key.0, key.1], 1);
+                self.arrival_landed(ticket);
                 continue;
             }
             if immediate {
                 self.spawn_teleported_entity(key, tag, None);
                 self.native_entities_load(self.dim.id(), [key.0, key.1], 1);
+                self.arrival_landed(ticket);
                 continue;
             }
+            self.portals.joining.push(ticket);
             match self
                 .world
                 .loaded_entities
@@ -2528,6 +2556,19 @@ impl Game<'_> {
                 return self.keep_unreadable_arrivals(why);
             }
         };
+        let unknown = self.place_saved_arrivals(list);
+        if unknown > 0 {
+            log::warn!(
+                "{}: {unknown} entities on their way through a portal did not read, or their level is not there; they \
+                 stay in the file",
+                path.display()
+            );
+        }
+    }
+
+    /// Puts the saved arrivals of `list` on the server's list, and here to land. How many this world cannot place:
+    /// those only stay on the list.
+    fn place_saved_arrivals(&mut self, list: Vec<Tag>) -> usize {
         let (mut known, mut arrivals, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
         for saved in list {
             match arrival_from_tag(&saved) {
@@ -2538,18 +2579,21 @@ impl Game<'_> {
                 None => unknown.push(saved),
             }
         }
-        if !unknown.is_empty() {
-            log::warn!(
-                "{}: {} entities on their way through a portal did not read; they stay in the file",
-                path.display(),
-                unknown.len()
-            );
-        }
+        let left = unknown.len();
         let tickets = (self.regions.tasks.arrivals).load(self.queue_id(), known, unknown);
         for (arrival, ticket) in arrivals.iter_mut().zip(tickets) {
             arrival.ticket = ticket;
         }
         self.portals.arrivals.extend(arrivals);
+        left
+    }
+
+    /// A mod opened a level in the running world: the saved arrivals that waited for it can land.
+    pub(super) fn place_arrivals_of_new_level(&mut self) {
+        let unknown = self.regions.tasks.arrivals.take_unknown();
+        if !unknown.is_empty() {
+            self.place_saved_arrivals(unknown);
+        }
     }
     /// The world starts over in place: nobody is on their way any more, and the file's entities belonged to the old
     /// one.
@@ -2572,10 +2616,11 @@ impl Game<'_> {
         self.portals.unreadable = Some(why);
     }
     /// Write the entities on their way through a portal, whichever game or queue has them, when they changed. The
-    /// metadata writer syncs the file and puts it in place; `wait` waits for that.
+    /// metadata writer syncs the file and puts it in place; `wait` waits for that. Whether it worked is
+    /// [`Self::check_portal_arrivals_saved`]'s to say.
     ///
-    /// An entity that has landed is in the file until the next save, as the chunk it landed in is not saved yet;
-    /// which of the two is written first is not settled here (#25473).
+    /// The file and the chunks are not written at one moment (#25473): an entity that left or landed around a save can
+    /// be in both.
     pub(super) fn save_portal_arrivals(&mut self, wait: bool) {
         // The server's game writes the file for all of them.
         if self.remote.is_some() || self.regions.link.is_some() {
@@ -2587,24 +2632,56 @@ impl Game<'_> {
         let Some(list) = shared.to_save() else {
             return;
         };
-        let (path, changed) = (self.arrivals_path(), shared.changed());
+        let (path, failed) = (self.arrivals_path(), shared.failed());
         if let Some(why) = &self.portals.unreadable {
             if let Err(e) = horizon_client::save::set_aside_unreadable(&path, why) {
                 log::error!("the entities on their way through a portal are not saved: {e}");
-                changed.store(true, std::sync::atomic::Ordering::Release);
+                failed.store(true, std::sync::atomic::Ordering::Release);
                 return;
             }
             self.portals.unreadable = None;
         }
         let root = Tag::compound([("arrivals", Tag::List(list))]);
-        let dat = horizon_client::save::LevelDat::durable(path, root).set_on_failure(changed);
+        let dat = horizon_client::save::LevelDat::durable(path, root).set_on_failure(failed);
         let mut saved = self.world_writes.write(dat);
         if wait && saved.is_ok() {
             saved = self.world_writes.flush();
         }
         if let Err(e) = saved {
-            log::error!("the entities on their way through a portal are not saved: {e}");
+            log::error!("the entities on their way through a portal may not be saved: {e}");
         }
+    }
+
+    /// An error when the last write of the file failed. The metadata writer forgets that with its next file, and a
+    /// save without these entities is not complete.
+    pub(super) fn check_portal_arrivals_saved(&self) -> horizon_client::Result<()> {
+        if self.regions.tasks.arrivals.write_failed() {
+            let path = self.arrivals_path();
+            return Err(format!("{} was not written", path.display()).into());
+        }
+        Ok(())
+    }
+
+    /// The server's game has written the entities of all its levels for the save `save`
+    /// ([`ArrivalList::begin_save`](super::region_arrivals::ArrivalList::begin_save)), and asked the regions for
+    /// theirs with `round`.
+    pub(super) fn arrivals_saved_here(&mut self, save: u64, round: u64) {
+        self.portals.saving = Some((save, round));
+        self.finish_arrivals_save();
+    }
+
+    /// Takes what a save has in its new level off the list, once every region has written its part. Whether that
+    /// was now: the file is to be written again then.
+    pub(super) fn finish_arrivals_save(&mut self) -> bool {
+        let Some((save, round)) = self.portals.saving else {
+            return false;
+        };
+        if !self.regions_have_saved(round) {
+            return false;
+        }
+        self.portals.saving = None;
+        self.regions.tasks.arrivals.saved(save);
+        true
     }
 }
 
