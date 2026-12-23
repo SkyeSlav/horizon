@@ -56,18 +56,17 @@ pub(super) fn merge(
     unread
 }
 
-/// The `stored` entities that are none of `elsewhere`, each UUID once.
+/// The `stored` entities that are none of `elsewhere`. Copies of one that is not stay as they are: a load takes the
+/// first it can use (`uuid_admission_refused`), and which that is can't be told here.
 ///
 /// Whoever rode an entity that is taken out stays, as an entity of its own with its own riders: vanilla saves a
 /// rider's `Pos` in the world, not on its vehicle, and a vehicle that goes away only makes its riders get off
 /// (`Entity.setRemoved`). An entity whose UUID does not read is kept.
 fn without(stored: Vec<Tag>, elsewhere: &Uuids) -> Vec<Tag> {
-    let mut seen = Uuids::default();
-    let mut stays = |uuid| !elsewhere.contains(&uuid) && seen.insert(uuid);
     let mut out = Vec::with_capacity(stored.len());
     for tree in stored {
         let mut got_off = Vec::new();
-        out.extend(rest_of(tree, &mut stays, &mut got_off));
+        out.extend(rest_of(tree, elsewhere, &mut got_off));
         out.append(&mut got_off);
     }
     out
@@ -76,17 +75,17 @@ fn without(stored: Vec<Tag>, elsewhere: &Uuids) -> Vec<Tag> {
 /// What is left of `tree` with its root, if that stays. The riders of those who do not are added to `got_off`.
 fn rest_of(
     mut tree: Tag,
-    stays: &mut impl FnMut([i32; 4]) -> bool,
+    elsewhere: &Uuids,
     got_off: &mut Vec<Tag>,
 ) -> Option<Tag> {
-    let kept = entity_nbt::uuid(&tree).is_none_or(&mut *stays);
+    let kept = entity_nbt::uuid(&tree).is_none_or(|uuid| !elsewhere.contains(&uuid));
     if let Tag::Compound(c) = &mut tree
         && let Some(Tag::List(riders)) = c.get_mut(&"Passengers".into())
         && !riders.is_empty()
     {
         let mut rest = Vec::with_capacity(riders.len());
         for rider in std::mem::take(riders) {
-            rest.extend(rest_of(rider, stays, got_off));
+            rest.extend(rest_of(rider, elsewhere, got_off));
         }
         if !kept {
             got_off.append(&mut rest);
@@ -168,10 +167,18 @@ mod tests {
     }
 
     #[test]
-    fn a_uuid_is_in_the_record_once() {
+    fn stored_copies_of_one_that_is_not_written_all_stay() {
         let mut twice = record();
         twice.push(entity(ZOMBIE, vec![]));
-        assert_eq!(without(twice, &Uuids::default()), record());
+        assert_eq!(without(twice.clone(), &Uuids::default()), twice);
+        // The same in two records of one save, which writes somebody else in both chunks.
+        let live = [(A, 98), (B, 99)].map(|(key, n)| (key, vec![entity(n, vec![])]));
+        let stored = [(A, record()), (B, twice.clone())];
+        let disk = saved(&stored, &live, None, false);
+        for ((key, mut expected), (_, new)) in stored.into_iter().zip(live) {
+            expected.extend(new);
+            assert_eq!(disk[&key], expected);
+        }
     }
 
     const A: ChunkKey = (0, 0);
