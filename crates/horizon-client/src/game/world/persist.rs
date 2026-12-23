@@ -28,6 +28,8 @@ mod lookup_order_tests;
 mod passenger_graph;
 #[path = "persist/save_index.rs"]
 mod save_index;
+#[path = "persist/stored_tree.rs"]
+mod stored_tree;
 
 /// Returned when a terminal entity save skips one or more unheld limbo chunks because their
 /// existing on-disk entity records could not be read for merging. Healthy chunks in the same
@@ -567,15 +569,6 @@ fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[
             collect_tag_uuids(p, out);
         }
     }
-}
-fn tag_overlaps_uuids(tag: &Tag, uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>) -> bool {
-    if entity_nbt::uuid(tag).is_some_and(|u| uuids.contains(&u)) {
-        return true;
-    }
-    if let Some(Tag::List(passengers)) = tag.get("Passengers") {
-        return passengers.iter().any(|p| tag_overlaps_uuids(p, uuids));
-    }
-    false
 }
 pub(in crate::game) fn block_entity_pos(tag: &Tag) -> [i32; 3] {
     [tag.get("x"), tag.get("y"), tag.get("z")]
@@ -2702,10 +2695,7 @@ impl Game<'_> {
                 for tag in tags.iter() {
                     collect_tag_uuids(tag, &mut written_uuids);
                 }
-                let mut merged: Vec<Tag> = existing
-                    .into_iter()
-                    .filter(|old| !tag_overlaps_uuids(old, &written_uuids))
-                    .collect();
+                let mut merged = stored_tree::without(existing, &mut written_uuids);
                 merged.append(tags);
                 *tags = merged;
             }
