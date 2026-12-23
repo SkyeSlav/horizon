@@ -17,12 +17,31 @@ pub(super) struct Scratch {
 /// One cursor per typed list. Prepare its textures, view data and caches once,
 /// only if populated. Each call consumes a whole prefix through `until`, returning
 /// the first unconsumed stamp. No bound just reads the initial head.
+fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
+    post: Option<&'a dyn Fn(&mut Vec<Vertex>)>,
+    rows: &'a [T],
+    prepare: impl FnOnce() -> F,
+) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
+    family_with_state(
+        post,
+        rows,
+        || (),
+        || {
+            let mut draw = prepare();
+            move |entity, out, _: &mut ()| draw(entity, out)
+        },
+    )
+}
+
+/// Keep batch readers only while their family owns the stream. Between runs
+/// other renderers must be able to populate the same display-context cache.
 ///
 /// `post` runs after each entity: the mods' `render_non_living_post`, when one listens, for the
 /// kinds whose drawer asks `render_non_living_pre`.
-fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
+fn family_with_state<'a, T: Joined, S, F: FnMut(&'a T, &mut Vec<Vertex>, &mut S)>(
     post: Option<&'a dyn Fn(&mut Vec<Vertex>)>,
     mut rows: &'a [T],
+    open: impl Fn() -> S,
     prepare: impl FnOnce() -> F,
 ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
     let mut draw = (!rows.is_empty()).then(prepare);
@@ -31,12 +50,13 @@ fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
             return rows.first().map_or(JoinSeq::MAX, Joined::join_seq);
         };
         if let Some(draw) = &mut draw {
+            let mut state = open();
             while let Some((entity, rest)) = rows.split_first() {
                 let join = entity.join_seq();
                 if join > until {
                     return join;
                 }
-                draw(entity, out);
+                draw(entity, out, &mut state);
                 if let Some(post) = post {
                     post(out);
                 }
