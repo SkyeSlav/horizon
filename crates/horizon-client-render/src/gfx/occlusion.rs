@@ -15,7 +15,8 @@
 //!
 //! A search due only to sections that closed (terrain arriving: a section not
 //! meshed yet connects every face) is spaced out ([`SEARCH_GAP`]); one due to
-//! the camera or to anything that opened starts at once.
+//! the camera or to anything that opened starts at once. (An unloaded column
+//! is not counted as opened: columns leave when the camera changes section.)
 //!
 //! GPU culling (gfx/gpu_culling.rs) answers as `contains` does from a copy of
 //! the graph (`Reach`): the cells it reached, kept as bits too, sent again

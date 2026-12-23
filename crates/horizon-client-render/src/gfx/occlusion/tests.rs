@@ -185,11 +185,18 @@ fn only_closed_sections_leave_the_next_search_for_later() {
     let camera = at((0, 1, 0));
     o.set((2, 1, 0), 0);
     o.settle(camera, 3);
-    // Landing starts the wait, so this is inside it.
     o.set((1, 1, 0), 0);
     let due = o.search_with_edits();
+    o.rested = Instant::now() + Duration::from_secs(3600);
     o.update(camera, 3);
     assert_eq!(o.started + 1, due, "a closed section waits");
+    o.rested = Instant::now();
+    o.update(camera, 3);
+    assert_eq!(o.started, due, "until the wait is over");
+    o.settle(camera, 3);
+    o.set((1, 0, 0), 0);
+    let due = o.search_with_edits();
+    o.rested = Instant::now() + Duration::from_secs(3600);
     o.set((2, 1, 0), ALL_VISIBLE);
     o.update(camera, 3);
     assert_eq!(o.started, due, "an opened one does not");
