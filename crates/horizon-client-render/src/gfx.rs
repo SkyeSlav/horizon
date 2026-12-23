@@ -19,7 +19,6 @@ use display_watch::{macos_hdr, os_reported};
 use glam::Vec4;
 use glam::{DVec3, Mat4, Vec3};
 use pack_atlas::TerrainInput;
-use pack_loading::{PackLoading, RetiredPackBuilds};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -16546,6 +16545,81 @@ mod shadow_face_tests;
 #[cfg(test)]
 mod shadow_caster_tests;
 
+type PackBuildResult =
+    std::result::Result<std::result::Result<pack_post::PackPost, pack_post::Refused>, String>;
+
+/// A `shaders/` pack building on its own thread (`Renderer::load_shader_pack`): the dimension it
+/// is for, the thread (a panic in it contained), and what the game named it with and when.
+/// Retiring it (another pack, none, or another dimension) cancels the build and keeps its
+/// `JoinHandle` in [`RetiredPackBuilds`] so teardown can wait for the thread to exit.
+struct PackLoading {
+    dimension: i32,
+    /// Held to be dropped on retire: that cancels the build.
+    _cancel: CancelOnDrop,
+    thread: std::thread::JoinHandle<PackBuildResult>,
+    label: String,
+    started: std::time::Instant,
+}
+
+/// Retired classic shader pack build threads whose results are no longer needed, kept so
+/// renderer teardown joins them before dropping GPU resources and reaped opportunistically
+/// as they finish.
+#[derive(Default)]
+struct RetiredPackBuilds {
+    handles: Vec<std::thread::JoinHandle<PackBuildResult>>,
+}
+
+impl RetiredPackBuilds {
+    /// Cancels `loading`, discards its result, and tracks its thread until it exits.
+    fn retire(&mut self, loading: PackLoading) {
+        self.reap_finished();
+        let PackLoading {
+            _cancel, thread, ..
+        } = loading;
+        drop(_cancel);
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            self.handles.push(thread);
+        }
+    }
+
+    /// Joins and removes any retired threads that have already finished, discarding results
+    /// and ignoring panics.
+    fn reap_finished(&mut self) {
+        let mut i = 0;
+        while i < self.handles.len() {
+            if self.handles[i].is_finished() {
+                let _ = self.handles.swap_remove(i).join();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Blocks until every retired build thread has exited, discarding results and ignoring panics.
+    fn join_all(&mut self) {
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RetiredPackBuilds {
+    fn drop(&mut self) {
+        self.join_all();
+    }
+}
+
+/// Sets its flag when dropped: `PackLoading`'s cancel, which `PackPost::new` checks per program.
+struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 type BlockEntityBlock = ([i32; 3], u32);
 
 #[derive(Clone, Copy)]
@@ -16699,6 +16773,9 @@ fn cached_section_mark(
 
 #[cfg(test)]
 mod block_entity_mark_tests;
+
+#[cfg(test)]
+mod pack_loading_tests;
 
 #[cfg(test)]
 mod shader_game_time_tests;

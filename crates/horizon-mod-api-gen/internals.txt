@@ -1,4 +1,7 @@
 # Survey function targets (classified.json, 181 injections). One declaration per line.
+# A line that names a type in a module that only has `impl`s of it (`horizon_x::a::part::Thing`, with
+# `Thing` declared in `horizon_x::a`) lists those methods under the type's own path, so code split
+# into another file keeps what mods declare. The type has to be listed itself.
 horizon_client_input::input::modify_input
 horizon_client_lib::vanillagen::shared_data_with
 horizon_client_render::assets::RenderAssets::load_with
@@ -12,6 +15,7 @@ horizon_client_render::font::Font::take_patches
 horizon_client_render::gfx::Renderer::draw_outline
 horizon_client_render::gfx::Renderer::release_surface
 horizon_client_render::gfx::Renderer::render
+horizon_client_render::gfx::pack_loading::Renderer
 horizon_client_render::gfx::stars::Stars::draw
 horizon_client_render::hud::HudBatch::fill
 horizon_client_render::hud::HudBatch::rect_uv
