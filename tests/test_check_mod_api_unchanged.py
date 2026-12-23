@@ -124,6 +124,27 @@ class CompareTests(unittest.TestCase):
         self.assertIn("Internals removed and failing (1):", text)
         self.assertIn("removed only when tools/mod_api_removed_internals.txt lists its path", text)
 
+    def test_a_method_moved_to_another_module_names_the_line_that_keeps_it(self):
+        method = lambda path: (f"horizon_x::a::{path}", "method", "01", {})
+        base = internals(method("Thing<'_>::moved"), method("Thing<'_>::gone"), method("Other::moved"))
+        with tempfile.TemporaryDirectory() as root:
+            source, declared = Path(root, "crates/horizon-x/src/a"), Path(root, gate.DECLARED)
+            source.mkdir(parents=True)
+            declared.parent.mkdir(parents=True)
+            source.with_suffix(".rs").write_text("pub struct Thing<'a>(&'a u8);\nmod part;\n", encoding="utf-8")
+            Path(source, "part.rs").write_text(
+                "impl<'a> Thing<'a> {\n    pub(super) fn moved(&self) {}\n}\n"
+                "impl From<Other> for Thing<'_> {\n    fn gone(&self) {}\n}\n", encoding="utf-8")
+            line = "horizon_x::a::part::Thing"
+            for listed, named in (("", True), (line + "\n", False)):
+                with self.subTest(listed=listed):
+                    declared.write_text(listed, encoding="utf-8")
+                    status, text = self.run_compare({"internals.json": base}, {"internals.json": internals()},
+                                                    allow_added=True, head_root=root)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(f"add to {gate.DECLARED}\n  {line}\n" in text, named, text)
+                    self.assertNotIn("part::Other", text)
+
     def test_a_listed_internals_removal_passes(self):
         for allow_added in (False, True):
             with self.subTest(allow_added=allow_added):
