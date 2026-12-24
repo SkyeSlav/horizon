@@ -658,7 +658,7 @@ pub trait KineticHandler: Send + Sync {
     /// compile unchanged. Both ends must declare the link. A one-sided
     /// declaration is ignored and inconsistent ratios stall the component.
     /// The walk considers the first 64 entries per node and returns None
-    /// if more than 16,384 valid statements would be processed in one walk.
+    /// if more than 16,384 mutually declared statements would be processed in one walk.
     fn kinetic_links(&self, host: &mut dyn ServerHost) -> Vec<KineticLink> {
         let _ = host;
         Vec::new()
@@ -705,7 +705,7 @@ impl KineticHandler for FixedKineticHandler {
 /// Builds the kinetic network connected to `pos` in `level` by walking
 /// the [`KINETIC`] capability over its neighbours (shaft by shaft, cog by
 /// cog) and over each node's [`KineticLink`] partners: `None` when no
-/// provider answers a node at `pos` or the walk exceeds 16,384 valid link
+/// provider answers a node at `pos` or the walk exceeds 16,384 mutually declared link
 /// statements. Both endpoints must declare a link for it to transmit.
 /// The graph is built fresh per call;
 /// keep and refresh it in Part state for a network read every tick (see
@@ -719,14 +719,22 @@ pub fn kinetic_graph_at(
     let mut seen: BTreeSet<[i32; 3]> = BTreeSet::from([pos]);
     let mut queue = VecDeque::from([pos]);
     let mut statements: Vec<([i32; 3], [i32; 3], f32)> = Vec::new();
+    // A proposed partner can be probed without becoming reachable. Reuse
+    // the same bounded answer when a confirmed link brings it into the walk.
+    let mut probes = BTreeMap::new();
+    let mut probe = |at| {
+        let handler = level.capability(host, &KINETIC, at, None)?;
+        let node = handler.kinetic(host)?;
+        let links: Vec<_> = handler
+            .kinetic_links(host)
+            .into_iter()
+            .take(64)
+            .filter(|link| link.partner != at && link.ratio.is_finite() && link.ratio != 0.0)
+            .collect();
+        Some((node, links))
+    };
     while let Some(at) = queue.pop_front() {
-        let Some(handler) = level.capability(host, &KINETIC, at, None) else {
-            if at == pos {
-                return None;
-            }
-            continue;
-        };
-        let Some(node) = handler.kinetic(host) else {
+        let Some((node, links)) = probes.remove(&at).unwrap_or_else(|| probe(at)) else {
             if at == pos {
                 return None;
             }
@@ -739,8 +747,22 @@ pub fn kinetic_graph_at(
                 queue.push_back(next);
             }
         }
-        for link in handler.kinetic_links(host).into_iter().take(64) {
-            if link.partner == at || !link.ratio.is_finite() || link.ratio == 0.0 {
+        // A node with no links cannot confirm a later proposal. Remember
+        // only nonempty answers for expanded nodes.
+        if !links.is_empty() {
+            probes.insert(at, Some((node, links.clone())));
+        }
+        for link in links {
+            if graph.contains(link.partner) && !probes.contains_key(&link.partner) {
+                continue;
+            }
+            let partner = probes
+                .entry(link.partner)
+                .or_insert_with(|| probe(link.partner));
+            if !partner
+                .as_ref()
+                .is_some_and(|(_, back)| back.iter().any(|other| other.partner == at))
+            {
                 continue;
             }
             if statements.len() == 16_384 {
@@ -1650,6 +1672,27 @@ mod tests {
         assert_eq!(removed.speed_at(a), 64.0);
         graph.unlink(b, a);
         assert_eq!(graph.speed_at(a), 64.0);
+    }
+
+    #[test]
+    fn unconfirmed_partners_neither_expand_nor_spend_the_walk_budget() {
+        let b = [1000, 0, 0];
+        let neighbor = [1001, 0, 0];
+        // More than the walk limit in proposals, all pointing at an unrelated shaft.
+        let mut blocks: Vec<_> = (0..257)
+            .map(|x| ([x, 0, 0], pulley(), vec![KineticLink::new(b, 1.0); 64]))
+            .collect();
+        blocks[0].1 = motor();
+        blocks.push((b, pulley(), vec![]));
+        blocks.push((neighbor, mill(), vec![]));
+        let mut host = reset_walk(&blocks);
+        let level = host.level;
+        let graph = kinetic_graph_at(&mut host, level, [0, 0, 0])
+            .expect("unconfirmed proposals consume no link budget");
+        assert_eq!(graph.speed_at([256, 0, 0]), 64.0);
+        assert!(!graph.contains(b));
+        assert!(!graph.contains(neighbor));
+        assert!(!queried_positions().contains(&neighbor));
     }
 
     #[test]
