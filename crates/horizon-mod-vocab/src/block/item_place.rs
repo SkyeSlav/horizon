@@ -423,34 +423,30 @@ pub const ITEM_ITEMS: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> = Ite
 };
 
 /// Vanilla shulker box item ids: the uncoloured box and its sixteen colours.
-static SHULKER_BOX_IDS: std::sync::LazyLock<[crate::Identifier; 17]> =
-    std::sync::LazyLock::new(|| {
-        [
-            "minecraft:shulker_box",
-            "minecraft:white_shulker_box",
-            "minecraft:orange_shulker_box",
-            "minecraft:magenta_shulker_box",
-            "minecraft:light_blue_shulker_box",
-            "minecraft:yellow_shulker_box",
-            "minecraft:lime_shulker_box",
-            "minecraft:pink_shulker_box",
-            "minecraft:gray_shulker_box",
-            "minecraft:light_gray_shulker_box",
-            "minecraft:cyan_shulker_box",
-            "minecraft:purple_shulker_box",
-            "minecraft:blue_shulker_box",
-            "minecraft:brown_shulker_box",
-            "minecraft:green_shulker_box",
-            "minecraft:red_shulker_box",
-            "minecraft:black_shulker_box",
-        ]
-        .map(|id| crate::Identifier::parse_namespaced(id).expect("vanilla identifier"))
-    });
+const SHULKER_BOX_IDS: [&str; 17] = [
+    "minecraft:shulker_box",
+    "minecraft:white_shulker_box",
+    "minecraft:orange_shulker_box",
+    "minecraft:magenta_shulker_box",
+    "minecraft:light_blue_shulker_box",
+    "minecraft:yellow_shulker_box",
+    "minecraft:lime_shulker_box",
+    "minecraft:pink_shulker_box",
+    "minecraft:gray_shulker_box",
+    "minecraft:light_gray_shulker_box",
+    "minecraft:cyan_shulker_box",
+    "minecraft:purple_shulker_box",
+    "minecraft:blue_shulker_box",
+    "minecraft:brown_shulker_box",
+    "minecraft:green_shulker_box",
+    "minecraft:red_shulker_box",
+    "minecraft:black_shulker_box",
+];
 
 /// Type-only coverage for the game's [`ITEM_ITEMS`] default on vanilla shulker box items.
 /// A mod item whose id merely ends in `shulker_box` is not one of them.
 pub(crate) fn builtin_item_items(item: &str) -> bool {
-    crate::Identifier::parse_namespaced(item).is_some_and(|item| SHULKER_BOX_IDS.contains(&item))
+    SHULKER_BOX_IDS.contains(&item)
 }
 
 /// The game's own [`ITEM_ITEMS`] for the item at `.0`, over the `item_container` helpers.
@@ -468,10 +464,14 @@ impl GameItemItems {
         &self,
         host: &mut dyn ServerHost,
         tx: &Transaction,
+        held: &ItemStack,
         changed: &ItemStack,
         moved: u32,
     ) -> u32 {
-        match self.0.exchange(host, tx, &ItemResource::of(changed), 1) {
+        match self
+            .0
+            .exchange_expected(host, tx, &ItemResource::of(changed), 1, Some(held))
+        {
             1 => moved,
             _ => 0,
         }
@@ -510,15 +510,17 @@ impl ResourceHandler<ItemResource> for GameItemItems {
         let Some(offer) = resource.to_stack(amount) else {
             return 0;
         };
-        let Some((went, changed)) = self.0.stack(host).and_then(|held| {
-            backend_of(&*host)
-                .and_then(|backend| backend.item_container_insert_slot(&held, index, &offer))
-        }) else {
+        let Some(held) = self.0.stack(host) else {
+            return 0;
+        };
+        let Some((went, changed)) = backend_of(&*host)
+            .and_then(|backend| backend.item_container_insert_slot(&held, index, &offer))
+        else {
             return 0;
         };
         match went {
             0 => 0,
-            went => self.rewrite(host, tx, &changed, went.min(amount)),
+            went => self.rewrite(host, tx, &held, &changed, went.min(amount)),
         }
     }
     fn extract(
@@ -529,19 +531,18 @@ impl ResourceHandler<ItemResource> for GameItemItems {
         resource: &ItemResource,
         amount: u32,
     ) -> u32 {
-        if !self
-            .slot(host, index)
-            .is_some_and(|held| resource.matches(&held))
-        {
-            return 0;
-        }
-        let Some((Some(out), changed)) = self.0.stack(host).and_then(|held| {
-            backend_of(&*host)
-                .and_then(|backend| backend.item_container_extract(&held, index, amount))
-        }) else {
+        let Some(held) = self.0.stack(host) else {
             return 0;
         };
-        self.rewrite(host, tx, &changed, out.count().min(amount))
+        let Some((Some(out), changed)) = backend_of(&*host)
+            .and_then(|backend| backend.item_container_extract(&held, index, amount))
+        else {
+            return 0;
+        };
+        if !resource.matches(&out) {
+            return 0;
+        }
+        self.rewrite(host, tx, &held, &changed, out.count().min(amount))
     }
 }
 
@@ -698,9 +699,23 @@ impl ItemPlace {
         resource: &ItemResource,
         amount: u32,
     ) -> u32 {
-        let _ = tx;
+        self.exchange_expected(host, tx, resource, amount, None)
+    }
+
+    // A provider can change the place between computing a container edit and applying it.
+    fn exchange_expected(
+        &self,
+        host: &mut dyn ServerHost,
+        _tx: &Transaction,
+        resource: &ItemResource,
+        amount: u32,
+        expected: Option<&ItemStack>,
+    ) -> u32 {
         let swap = |host: &mut dyn ServerHost, tx: &Transaction| {
             let old = self.resource(host).ok_or(())?;
+            if expected.is_some_and(|stack| !old.matches(stack)) {
+                return Err(());
+            }
             let out = self.extract(host, tx, &old, amount);
             match out == amount && self.insert(host, tx, resource, out) == out {
                 true => Ok(out),

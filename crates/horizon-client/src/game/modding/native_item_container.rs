@@ -191,13 +191,29 @@ impl Game<'_> {
     }
     /// The slots a mod gave item `item`, clamped; 27 for a vanilla shulker box item;
     /// none for any other item.
-    fn item_container_size(&self, item: &str) -> Option<u32> {
+    fn item_container_size(&self, stack: &ItemStack) -> Option<u32> {
+        let item = &stack.item;
         let mut slots = None;
         self.native_item_container(item, &mut slots);
-        slots
+        let size = slots
             .filter(|s| *s >= 1)
             .map(|s| s.min(MAX_SLOTS))
-            .or_else(|| vanilla_shulker_box_slots(item))
+            .or_else(|| vanilla_shulker_box_slots(item))?;
+        if vanilla_shulker_box_slots(item).is_some()
+            && let Some(data) = stack.data()
+        {
+            // Never overwrite pending loot or discard entries the slot view cannot represent.
+            let mut seen = [false; MAX_SLOTS as usize];
+            if data.other("minecraft:container_loot").is_some()
+                || data.container.iter().any(|(slot, _)| {
+                    u32::from(*slot) >= size
+                        || std::mem::replace(&mut seen[usize::from(*slot)], true)
+                })
+            {
+                return None;
+            }
+        }
+        Some(size)
     }
     /// `Container.getMaxStackSize(stack)`: the container's 99, or the stack's
     /// own limit (its `max_stack_size` component, else the item's) when less.
@@ -222,7 +238,7 @@ impl Game<'_> {
         &self,
         stack: &ItemStack,
     ) -> Option<Vec<Option<ItemStack>>> {
-        let size = self.item_container_size(&stack.item)?;
+        let size = self.item_container_size(stack)?;
         (stack.count > 0).then(|| contents(stack, size))
     }
     /// `ResourceHandler.insert`: as much of `item` as fits into one item of
@@ -239,7 +255,7 @@ impl Game<'_> {
         stack: &ItemStack,
         item: &ItemStack,
     ) -> Option<(u32, ItemStack)> {
-        let size = self.item_container_size(&stack.item);
+        let size = self.item_container_size(stack);
         let fits = self.fits_inside_container_items(item);
         insert_one(stack, size, item, self.item_container_limit(item), fits)
     }
@@ -253,7 +269,7 @@ impl Game<'_> {
         slot: usize,
         item: &ItemStack,
     ) -> Option<(u32, ItemStack)> {
-        let size = self.item_container_size(&stack.item);
+        let size = self.item_container_size(stack);
         let fits = self.fits_inside_container_items(item);
         insert_into(
             stack,
@@ -275,7 +291,7 @@ impl Game<'_> {
         item: &ItemStack,
     ) -> u32 {
         let fits = self
-            .item_container_size(&stack.item)
+            .item_container_size(stack)
             .is_some_and(|size| slot < size as usize)
             && self.fits_inside_container_items(item);
         if fits {
@@ -295,7 +311,7 @@ impl Game<'_> {
         slot: usize,
         max: u32,
     ) -> Option<(Option<ItemStack>, ItemStack)> {
-        let size = self.item_container_size(&stack.item);
+        let size = self.item_container_size(stack);
         extract_one(stack, size, slot, max)
     }
 }

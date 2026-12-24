@@ -124,6 +124,23 @@ fn shulker_box_item_items_inserts_extracts_and_rolls_back() {
         });
         assert_eq!(aborted, Err(()));
         assert_eq!(held(game), before);
+        let other = hand().capability(game, &ITEM_ITEMS).unwrap();
+        game.transaction(|host, tx| {
+            assert_eq!(handler.insert(host, tx, 0, &stone, 10), 10);
+            assert_eq!(other.extract(host, tx, 0, &stone, 10), 10);
+            assert_eq!(handler.extract(host, tx, 0, &stone, 10), 0);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(held(game), before);
+        let mut unusual = empty.clone();
+        unusual.data_mut().container = vec![(27, ItemStack::new("minecraft:diamond", 1))];
+        hold(game, unusual.clone());
+        assert_eq!(
+            game.transaction(|host, tx| Ok::<_, ()>(handler.insert(host, tx, 0, &stone, 1))),
+            Ok(0)
+        );
+        assert_eq!(held(game), unusual);
     });
 }
 
@@ -148,8 +165,10 @@ fn shulker_box_item_items_refuses_nesting_and_extracts_a_nested_box() {
         let slots = game.item_container_slots(&held(game)).unwrap();
         assert_eq!(slots[3].as_ref(), Some(&nested_inner));
         let handler = hand().capability(game, &ITEM_ITEMS).unwrap();
+        let filled = handler.resource(game, 3).unwrap();
+        assert!(filled.matches(&nested_inner.try_into_api().unwrap()));
         assert_eq!(
-            game.transaction(|host, tx| Ok::<_, ()>(handler.extract(host, tx, 3, &inner, 1))),
+            game.transaction(|host, tx| Ok::<_, ()>(handler.extract(host, tx, 3, &filled, 1))),
             Ok(1)
         );
         assert_eq!(held(game), ItemStack::new("minecraft:shulker_box", 1));
@@ -197,7 +216,10 @@ impl mod_api::Hooks for BeforeGameShulker {
         r.item_capability_before_game(
             &mod_api::ITEM_ITEMS,
             "minecraft:shulker_box",
-            |_: &mut dyn mod_api::ServerHost, _: &mod_api::ItemPlace| None,
+            |_: &mut dyn mod_api::ServerHost, _: &mod_api::ItemPlace| {
+                Some(Box::new(super::native_capability_cache_tests::Empty(2))
+                    as Box<dyn mod_api::ResourceHandler<ItemResource>>)
+            },
         );
     }
 }
@@ -214,7 +236,7 @@ fn shulker_box_before_game_provider_wins_over_the_game_default() {
     mod_platform::testing::with_mods(mods, || {
         with_game(|game| {
             hold(game, ItemStack::new("minecraft:shulker_box", 1));
-            assert!(hand().capability(game, &ITEM_ITEMS).is_none());
+            assert_eq!(hand().capability(game, &ITEM_ITEMS).unwrap().size(game), 2);
             hold(game, ItemStack::new("minecraft:red_shulker_box", 1));
             assert_eq!(hand().capability(game, &ITEM_ITEMS).unwrap().size(game), 27);
         })
