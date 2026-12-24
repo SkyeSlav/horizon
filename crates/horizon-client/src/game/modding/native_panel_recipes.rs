@@ -39,7 +39,7 @@ const CHANCE_TEXT: f32 = 9.0;
 const CHANCE_STEP: f32 = 26.0;
 
 /// Recipes a page may show, slots in one, stacks a slot cycles, and tabs.
-const RECIPES: usize = 256;
+const RECIPES: usize = 4096;
 const RECIPE_SLOTS: usize = 81;
 const RESULTS: usize = 12;
 const FLUIDS: usize = 8;

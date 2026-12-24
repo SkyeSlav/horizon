@@ -784,3 +784,72 @@ fn narrow_wrapped_chances_stagger_and_the_action_sits_under_the_last_row() {
     assert!(slots.action.0 + 12.0 <= room);
     assert!(slots.block_height >= slots.action.1 + 12.0);
 }
+
+/// `RecipePage::new` keeps a list past the old 256 cap, and the whole new cap.
+#[test]
+fn a_recipe_page_keeps_lists_past_the_old_cap_and_at_the_new_one() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 257]).unwrap();
+    assert_eq!(
+        page.recipes.len(),
+        257,
+        "257 recipes must not be cut to the old 256 cap"
+    );
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 4096]).unwrap();
+    assert_eq!(
+        page.recipes.len(),
+        4096,
+        "the new cap of 4096 recipes is kept in full"
+    );
+}
+
+/// A list past the new recipe cap still truncates to exactly that cap.
+#[test]
+fn a_recipe_page_truncates_past_the_new_cap() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 4097]).unwrap();
+    assert_eq!(page.recipes.len(), 4096);
+}
+
+/// Paging a recipe list past 256 keeps the later pages' first indices, so
+/// `PanelEvent::Page` reports an index past the old cap.
+#[test]
+fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 300]).unwrap();
+    assert_eq!(page.recipes.len(), 300);
+    let items = horizon_client::items::Items::empty();
+    let mut pages = Pages::new(&items, &page, None, |id| id.to_owned(), approx_width);
+    // Short enough that 300 small recipes cannot sit on one page.
+    let layout = test_layout(4, 90.0);
+    let starts: Vec<usize> = {
+        let cached = pages.cached(&layout);
+        cached.slices.iter().map(|slice| slice.start).collect()
+    };
+    assert!(starts.len() > 1, "300 recipes must page on a short panel");
+    assert_eq!(starts[0], 0);
+    let later = starts
+        .iter()
+        .copied()
+        .position(|start| start > 256)
+        .expect("a later page starts past the old 256 cap");
+    pages.page = later;
+    let first = {
+        let cached = pages.cached(&layout);
+        cached.slices[pages.page.min(cached.slices.len() - 1)].start
+    };
+    assert_eq!(first, starts[later]);
+    assert!(
+        first > 256,
+        "PanelEvent::Page reports the first shown recipe, past the old cap"
+    );
+    let cached = pages.cached(&layout);
+    assert_eq!(
+        cached.slices.last().map(|slice| slice.end),
+        Some(300),
+        "the last page still covers the recipes the old cap would have dropped"
+    );
+}

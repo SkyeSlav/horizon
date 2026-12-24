@@ -30,7 +30,7 @@ const CLASSIC_PAD: f32 = 2.0;
 const CLASSIC_BUTTON: f32 = 20.0;
 
 /// Items a panel may hold.
-const ITEMS: usize = 8192;
+const ITEMS: usize = 65536;
 
 /// The browser's overlay selected while painting its contents.
 pub(super) enum BrowserTooltip {
@@ -1339,5 +1339,34 @@ mod tests {
         // Non-owner still cannot overwrite an existing search box.
         panel.set_search("other", "diamond");
         assert_eq!(panel.search.as_ref().unwrap().value, "a".repeat(50));
+    }
+
+    /// `show_items` keeps a list past the old 8192 cap, and the whole new cap.
+    #[test]
+    fn show_items_keeps_lists_past_the_old_cap_and_at_the_new_one() {
+        keys();
+        let mut panel = Panel::default();
+        let stone = stack("minecraft:stone");
+        panel.show_items("jei", vec![stone.clone(); 8193]);
+        assert_eq!(
+            panel.shown(|_| true).expect("a panel").items.len(),
+            8193,
+            "8193 items must not be cut to the old 8192 cap"
+        );
+        panel.show_items("jei", vec![stone; 65536]);
+        assert_eq!(
+            panel.shown(|_| true).expect("a panel").items.len(),
+            65536,
+            "the new cap of 65536 items is kept in full"
+        );
+    }
+
+    /// A list past the new item cap still truncates to exactly that cap.
+    #[test]
+    fn show_items_truncates_past_the_new_cap() {
+        keys();
+        let mut panel = Panel::default();
+        panel.show_items("jei", vec![stack("minecraft:stone"); 65537]);
+        assert_eq!(panel.shown(|_| true).expect("a panel").items.len(), 65536);
     }
 }
