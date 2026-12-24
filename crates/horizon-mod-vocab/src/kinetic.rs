@@ -285,6 +285,8 @@ pub enum KineticLinkError {
 /// How a stated link carries speed from one endpoint to the other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LinkStep {
+    /// Both endpoints declared the link but disagree on its transmission.
+    Conflict,
     /// Partner speed is this node's speed times `ratio`.
     Multiply(f32),
     /// Partner speed is this node's speed divided by `ratio`.
@@ -296,6 +298,7 @@ impl LinkStep {
     /// infinite or too slow for a normal float.
     fn apply(self, from_speed: f32) -> Option<f32> {
         let speed = match self {
+            Self::Conflict => return None,
             Self::Multiply(ratio) => from_speed * ratio,
             Self::Divide(ratio) => from_speed / ratio,
         };
@@ -373,9 +376,6 @@ pub struct KineticGraph {
     /// Belt and chain links: for each endpoint, the partner and how this
     /// node's speed becomes the partner's.
     links: BTreeMap<[i32; 3], BTreeMap<[i32; 3], LinkStep>>,
-    /// Positions whose discovered both-ends statements were not
-    /// reciprocals: the component they sit in resolves as conflicted.
-    discovery_conflicts: BTreeSet<[i32; 3]>,
 }
 
 impl KineticGraph {
@@ -424,7 +424,7 @@ impl KineticGraph {
                 self.unlink_from(partner, pos);
             }
         }
-        self.discovery_conflicts.remove(&pos);
+
         self.nodes.remove(&pos)
     }
 
@@ -432,7 +432,6 @@ impl KineticGraph {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.links.clear();
-        self.discovery_conflicts.clear();
     }
 
     /// Links the existing nodes at `from` and `to` with a signed speed
@@ -541,8 +540,10 @@ impl KineticGraph {
         // The connected component at pos.
         let mut component: BTreeSet<[i32; 3]> = BTreeSet::from([pos]);
         let mut queue = VecDeque::from([pos]);
+        let mut conflicted = false;
         while let Some(at) = queue.pop_front() {
-            for (next, _) in self.transmission_edges(at) {
+            for (next, step) in self.transmission_edges(at) {
+                conflicted |= matches!(step, Some(LinkStep::Conflict));
                 if component.insert(next) {
                     queue.push_back(next);
                 }
@@ -575,7 +576,6 @@ impl KineticGraph {
                 queue.push_back(*at);
             }
         }
-        let mut conflicted = false;
         while let Some(at) = queue.pop_front() {
             let from = &self.nodes[&at];
             let from_speed = assigned[&at];
@@ -601,12 +601,6 @@ impl KineticGraph {
                     _ => {}
                 }
             }
-        }
-        if component
-            .iter()
-            .any(|at| self.discovery_conflicts.contains(at))
-        {
-            conflicted = true;
         }
         let over_stressed = stress_impact > stress_capacity;
         let signed_speed_rpm = if powered && !conflicted && !over_stressed {
@@ -661,7 +655,10 @@ pub trait KineticHandler: Send + Sync {
     /// Belt or chain partners of the node [`kinetic`](KineticHandler::kinetic)
     /// answers, each with the signed ratio that turns this node's speed
     /// into the partner's. The default is no links, so existing handlers
-    /// compile unchanged. [`kinetic_graph_at`] follows these statements.
+    /// compile unchanged. Both ends must declare the link. A one-sided
+    /// declaration is ignored and inconsistent ratios stall the component.
+    /// The walk considers the first 64 entries per node and returns None
+    /// if more than 16,384 valid statements would be processed in one walk.
     fn kinetic_links(&self, host: &mut dyn ServerHost) -> Vec<KineticLink> {
         let _ = host;
         Vec::new()
@@ -708,7 +705,9 @@ impl KineticHandler for FixedKineticHandler {
 /// Builds the kinetic network connected to `pos` in `level` by walking
 /// the [`KINETIC`] capability over its neighbours (shaft by shaft, cog by
 /// cog) and over each node's [`KineticLink`] partners: `None` when no
-/// provider answers a node at `pos`. The graph is built fresh per call;
+/// provider answers a node at `pos` or the walk exceeds 16,384 valid link
+/// statements. Both endpoints must declare a link for it to transmit.
+/// The graph is built fresh per call;
 /// keep and refresh it in Part state for a network read every tick (see
 /// the module documentation).
 pub fn kinetic_graph_at(
@@ -740,9 +739,12 @@ pub fn kinetic_graph_at(
                 queue.push_back(next);
             }
         }
-        for link in handler.kinetic_links(host) {
+        for link in handler.kinetic_links(host).into_iter().take(64) {
             if link.partner == at || !link.ratio.is_finite() || link.ratio == 0.0 {
                 continue;
+            }
+            if statements.len() == 16_384 {
+                return None;
             }
             statements.push((at, link.partner, link.ratio));
             if seen.insert(link.partner) {
@@ -766,30 +768,35 @@ fn ratios_reciprocal(from_to: f32, to_from: f32) -> bool {
 /// the built graph conflicted. Invalid statements and missing partners
 /// are skipped.
 fn apply_discovered_links(graph: &mut KineticGraph, statements: &[([i32; 3], [i32; 3], f32)]) {
-    let mut pairs: BTreeMap<([i32; 3], [i32; 3]), Vec<([i32; 3], [i32; 3], f32)>> = BTreeMap::new();
+    let mut pairs = BTreeMap::new();
     for &(from, to, ratio) in statements {
-        let key = if from <= to { (from, to) } else { (to, from) };
-        pairs.entry(key).or_default().push((from, to, ratio));
+        let key = (from.min(to), from.max(to));
+        let directions = pairs.entry(key).or_insert_with(|| [Vec::new(), Vec::new()]);
+        directions[usize::from(from > to)].push(ratio);
     }
-    for ((a, b), stated) in pairs {
-        if !graph.contains(a) || !graph.contains(b) {
+    for ((a, b), [forward, reverse]) in pairs {
+        let (Some(&ratio), Some(_)) = (forward.first(), reverse.first()) else {
+            continue;
+        };
+        if graph.link(a, b, ratio).is_err() {
             continue;
         }
-        let forward = stated.iter().find(|(from, to, _)| *from == a && *to == b);
-        let reverse = stated.iter().find(|(from, to, _)| *from == b && *to == a);
-        let (from, to, ratio) = match (forward, reverse) {
-            (Some(&first), Some(&(_, _, reverse_ratio))) => {
-                if !ratios_reciprocal(first.2, reverse_ratio) {
-                    graph.discovery_conflicts.insert(a);
-                    graph.discovery_conflicts.insert(b);
-                }
-                first
-            }
-            (Some(&first), None) => first,
-            (None, Some(&first)) => first,
-            (None, None) => continue,
-        };
-        let _ = graph.link(from, to, ratio);
+        // Both directions together have at most 128 entries per pair.
+        if forward
+            .iter()
+            .any(|&f| reverse.iter().any(|&r| !ratios_reciprocal(f, r)))
+        {
+            graph
+                .links
+                .entry(a)
+                .or_default()
+                .insert(b, LinkStep::Conflict);
+            graph
+                .links
+                .entry(b)
+                .or_default()
+                .insert(a, LinkStep::Conflict);
+        }
     }
 }
 
@@ -1614,6 +1621,57 @@ mod tests {
     }
 
     #[test]
+    fn unilateral_links_are_ignored_and_conflicts_leave_with_the_link() {
+        let a = [0, 0, 0];
+        let b = [6, 0, 0];
+        let mut host = reset_walk(&[
+            (a, motor(), vec![KineticLink::new(b, 1.0)]),
+            (b, pulley(), vec![]),
+        ]);
+        let level = host.level;
+        for pos in [a, b] {
+            assert_eq!(
+                kinetic_info_at(&mut host, level, pos).unwrap().node_count,
+                1
+            );
+        }
+        let mut host = reset_walk(&[
+            (
+                a,
+                motor(),
+                vec![KineticLink::new(b, 1.0), KineticLink::new(b, 2.0)],
+            ),
+            (b, pulley(), vec![KineticLink::new(a, 1.0)]),
+        ]);
+        let mut graph = kinetic_graph_at(&mut host, level, b).unwrap();
+        assert!(graph.resolve_at(a).unwrap().conflicted);
+        let mut removed = graph.clone();
+        removed.remove(b);
+        assert_eq!(removed.speed_at(a), 64.0);
+        graph.unlink(b, a);
+        assert_eq!(graph.speed_at(a), 64.0);
+    }
+
+    #[test]
+    fn link_discovery_bounds_partner_queries_per_node() {
+        let links = (1..=65)
+            .map(|i| KineticLink::new([10 * i, 0, 0], 1.0))
+            .collect();
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), links),
+            ([650, 0, 0], mill(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+        ]);
+        let level = host.level;
+        assert_eq!(
+            kinetic_info_at(&mut host, level, [0, 0, 0])
+                .unwrap()
+                .node_count,
+            1
+        );
+        assert!(!queried_positions().contains(&[650, 0, 0]));
+    }
+
+    #[test]
     fn a_missing_partner_leaves_the_reachable_side_alone() {
         let mut host = reset_walk(&[([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)])]);
         let level = host.level;
@@ -1654,10 +1712,31 @@ mod tests {
     #[test]
     fn a_consistent_belt_cycle_terminates_and_resolves() {
         let mut host = reset_walk(&[
-            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)]),
+            (
+                [0, 0, 0],
+                motor(),
+                vec![
+                    KineticLink::new([6, 0, 0], 1.0),
+                    KineticLink::new([7, 0, 0], 1.0),
+                ],
+            ),
             ([1, 0, 0], pulley(), Vec::new()),
-            ([6, 0, 0], pulley(), vec![KineticLink::new([7, 0, 0], 1.0)]),
-            ([7, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+            (
+                [6, 0, 0],
+                pulley(),
+                vec![
+                    KineticLink::new([7, 0, 0], 1.0),
+                    KineticLink::new([0, 0, 0], 1.0),
+                ],
+            ),
+            (
+                [7, 0, 0],
+                pulley(),
+                vec![
+                    KineticLink::new([0, 0, 0], 1.0),
+                    KineticLink::new([6, 0, 0], 1.0),
+                ],
+            ),
         ]);
         let level = host.level;
         let info = kinetic_info_at(&mut host, level, [1, 0, 0]).expect("the cycle");
@@ -1669,9 +1748,9 @@ mod tests {
     #[test]
     fn an_inconsistent_belt_cycle_conflicts() {
         let mut host = reset_walk(&[
-            ([0, 0, 0], motor(), Vec::new()),
+            ([0, 0, 0], motor(), vec![KineticLink::new([7, 0, 0], -1.0)]),
             ([1, 0, 0], pulley(), vec![KineticLink::new([6, 0, 0], 1.0)]),
-            ([6, 0, 0], pulley(), Vec::new()),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([1, 0, 0], 1.0)]),
             ([7, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], -1.0)]),
         ]);
         let level = host.level;
