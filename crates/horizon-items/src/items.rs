@@ -2043,7 +2043,27 @@ impl Items {
             keep_empty: roll.keep_empty,
             ..LootContext::new(self, block, properties)
         };
-        ctx.evaluate(table, random)
+        ctx.evaluate_status(table, random).0
+    }
+    fn roll_block_table_status<R: RandomSource>(
+        &self,
+        table: &Value,
+        block: &str,
+        properties: &horizon_world::chunk::BlockProperties,
+        roll: BlockLootRoll<'_>,
+        random: &mut R,
+    ) -> (Vec<ItemStack>, bool) {
+        let ask = |_: &mut R, id: &str, level: u32| roll.levels.map_or(level, |ask| ask(id, level));
+        let ctx = LootContext {
+            held: roll.held,
+            explosion_radius: roll.explosion,
+            this_entity: roll.breaker,
+            block_levels: roll.levels.map(|_| &ask as &LootLevels<'_, R>),
+            location: roll.location,
+            keep_empty: roll.keep_empty,
+            ..LootContext::new(self, block, properties)
+        };
+        ctx.evaluate_status(table, random)
     }
     /// Evaluate an entity's loot table (`minecraft:entities/<name>`).
     /// Evaluate any loot table by id (e.g. `minecraft:gameplay/chicken_lay`).
@@ -2188,10 +2208,10 @@ impl Items {
         // LootTable.getRandomItemsRaw visits the table itself first.
         let root = horizon_world::loot::RootRollGuard::enter();
         NESTED_ROLLS.with(|v| v.borrow_mut().push(id.to_owned()));
-        let mut out = ctx.roll(table, random);
+        let (mut out, aborted) = ctx.roll_status(table, random);
         ctx.query.finish(Some(id));
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
-        if root.is_some() {
+        if root.is_some() && !aborted {
             ctx.apply_global_modifiers(random, &mut out);
         }
         Some(out)
@@ -2209,9 +2229,9 @@ impl Items {
         block: &str,
         properties: &horizon_world::chunk::BlockProperties,
         random: &mut R,
-    ) -> Vec<ItemStack> {
+    ) -> (Vec<ItemStack>, bool) {
         let ctx = LootContext::new(self, block, properties);
-        ctx.roll(table, random)
+        ctx.roll_status(table, random)
     }
     /// `loot_table` drawing from any random (a random sequence).
     pub fn loot_table_from(
@@ -2382,9 +2402,10 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// `LootTable.getRandomItems`: the table's stacks through
     /// `LootTable.createStackSplitter`, so none is larger than its stack size.
     /// The splitter draws nothing from `random`. A nested table entry rolls
-    /// `getRandomItemsRaw` ([`Self::evaluate`]), unsplit.
-    fn roll(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
-        let raw = self.evaluate(table, random);
+    /// `getRandomItemsRaw` ([`Self::evaluate`]), unsplit. The bool is whether
+    /// the roll aborted (see [`Self::evaluate_inner`]).
+    fn roll_status(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
+        let (raw, aborted) = self.evaluate_status(table, random);
         let mut out = Vec::with_capacity(raw.len());
         for stack in raw {
             // A `minecraft:dynamic` marker becomes the dynamic drops later, whatever its count.
@@ -2394,17 +2415,21 @@ impl<R: RandomSource> LootContext<'_, R> {
                 split_stack(self.items, stack, &mut out);
             }
         }
-        out
+        (out, aborted)
     }
     /// `LootTable.getRandomItemsRaw`.
     fn evaluate(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
+        self.evaluate_status(table, random).0
+    }
+    /// [`Self::evaluate`] plus whether the roll aborted.
+    fn evaluate_status(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
         let mut out = Vec::new();
         let mut sink = |_random: &mut R, stack: ItemStack, _emitted: bool| -> bool {
             out.push(stack);
             false
         };
-        self.evaluate_inner(table, random, &mut sink);
-        out
+        let aborted = self.evaluate_inner(table, random, &mut sink);
+        (out, aborted)
     }
     /// `LootTable.getRandomItemsRaw` into `sink`: each stack goes to the
     /// sink as soon as this table's pool and table modifiers have run on

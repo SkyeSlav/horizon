@@ -462,3 +462,271 @@ fn malformed_modifier_json_names_the_file_and_other_modifiers_still_load() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+fn abort_table() -> String {
+    r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]},{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:a","weight":2147483647},{"type":"minecraft:item","name":"minecraft:b","weight":2147483647}]},{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}]}"#.to_owned()
+}
+
+#[test]
+fn aborted_base_roll_skips_global_modifiers_and_keeps_rng() {
+    let abort = abort_table();
+    let (root, data) = load_root(
+        "base-abort",
+        &[
+            (
+                "data/minecraft/loot_table/entities/pig.json",
+                abort.as_str(),
+            ),
+            (
+                "data/test/loot_table/ham.json",
+                &item_table("minecraft:cooked_porkchop"),
+            ),
+            (
+                "data/test/loot_modifiers/pig_ham.json",
+                r#"{"type":"neoforge:add_table","conditions":[{"type":"minecraft:random_chance","chance":1.0}],"table":"test:ham"}"#,
+            ),
+            (
+                "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+                r#"{"entries":["test:pig_ham"]}"#,
+            ),
+        ],
+    );
+    let mut rng = LegacyRandom::new(3);
+    let items = data.roll_entity(
+        "minecraft:entities/pig",
+        &mut rng,
+        &EntityLootParams::default(),
+    );
+    assert_eq!(ids(&items), ["minecraft:stone"]);
+    assert_eq!(rng.next_long(), LegacyRandom::new(3).next_long());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn aborted_add_table_keeps_pre_abort_stacks_and_skips_later_modifiers() {
+    let abort = abort_table();
+    let (root, data) = load_root(
+        "mod-abort",
+        &[
+            (
+                "data/minecraft/loot_table/entities/pig.json",
+                &item_table("minecraft:porkchop"),
+            ),
+            ("data/test/loot_table/partial.json", abort.as_str()),
+            (
+                "data/test/loot_table/later.json",
+                &item_table("minecraft:emerald"),
+            ),
+            (
+                "data/test/loot_modifiers/partial.json",
+                r#"{"type":"neoforge:add_table","table":"test:partial"}"#,
+            ),
+            (
+                "data/test/loot_modifiers/later.json",
+                r#"{"type":"neoforge:add_table","conditions":[{"type":"minecraft:random_chance","chance":1.0}],"table":"test:later"}"#,
+            ),
+            (
+                "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+                r#"{"entries":["test:partial","test:later"]}"#,
+            ),
+        ],
+    );
+    let mut rng = LegacyRandom::new(3);
+    let items = data.roll_entity(
+        "minecraft:entities/pig",
+        &mut rng,
+        &EntityLootParams::default(),
+    );
+    assert_eq!(ids(&items), ["minecraft:porkchop", "minecraft:stone"]);
+    assert_eq!(rng.next_long(), LegacyRandom::new(3).next_long());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn global_modifier_holder_set_conditions_bind_in_the_published_snapshot() {
+    let (root, data) = load_root(
+        "bind",
+        &[
+            ("data/minecraft/worldgen/biome/plains.json", "{}"),
+            ("data/minecraft/worldgen/biome/desert.json", "{}"),
+            (
+                "data/minecraft/loot_table/entities/pig.json",
+                &item_table("minecraft:porkchop"),
+            ),
+            (
+                "data/test/loot_table/ham.json",
+                &item_table("minecraft:cooked_porkchop"),
+            ),
+            (
+                "data/test/loot_modifiers/pig_ham.json",
+                r#"{"type":"neoforge:add_table","conditions":[{"type":"minecraft:location_check","predicate":{"biomes":{"type":"neoforge:not","value":"minecraft:plains"}}}],"table":"test:ham"}"#,
+            ),
+            (
+                "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+                r#"{"entries":["test:pig_ham"]}"#,
+            ),
+        ],
+    );
+    assert_eq!(
+        data.global_loot_modifiers().entries[0].conditions[0]["predicate"]["biomes"],
+        serde_json::json!(["minecraft:desert"])
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_global_modifier_holder_set_names_the_modifier_file() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-glm-bad-holder-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    write(&root, "items.json", "{}");
+    write(&root, "data/minecraft/worldgen/biome/plains.json", "{}");
+    write(
+        &root,
+        "data/minecraft/loot_table/entities/pig.json",
+        &item_table("minecraft:porkchop"),
+    );
+    write(
+        &root,
+        "data/test/loot_table/ham.json",
+        &item_table("minecraft:cooked_porkchop"),
+    );
+    write(
+        &root,
+        "data/test/loot_modifiers/pig_ham.json",
+        r#"{"type":"neoforge:add_table","conditions":[{"type":"minecraft:location_check","predicate":{"biomes":{"type":"neoforge:or","values":42}}}],"table":"test:ham"}"#,
+    );
+    write(
+        &root,
+        "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+        r#"{"entries":["test:pig_ham"]}"#,
+    );
+    let defaults = crate::item_defaults::read(&root).unwrap();
+    let error = LootData::load(&root, &PackOverlay::NONE, &defaults)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("data/test/loot_modifiers/pig_ham.json"),
+        "{error}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn container_modifier_location_check_sees_the_roll_place() {
+    let (root, data) = load_root(
+        "place",
+        &[
+            (
+                "data/minecraft/loot_table/chests/simple_dungeon.json",
+                &item_table("minecraft:bone"),
+            ),
+            (
+                "data/test/loot_table/tome.json",
+                &item_table("minecraft:book"),
+            ),
+            (
+                "data/test/loot_modifiers/dungeon_tome.json",
+                r#"{"type":"neoforge:add_table","conditions":[{"type":"minecraft:location_check","predicate":{"biomes":"minecraft:jungle"}}],"table":"test:tome"}"#,
+            ),
+            (
+                "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+                r#"{"entries":["test:dungeon_tome"]}"#,
+            ),
+        ],
+    );
+    let place = LootPlace {
+        origin: Some([0.5, 64.0, 0.5]),
+        biome: Some("minecraft:jungle".to_owned()),
+        ..LootPlace::default()
+    };
+    let with_place = data
+        .roll_container_with(
+            "minecraft:chests/simple_dungeon",
+            &mut LegacyRandom::new(2),
+            ContainerLootContext {
+                place: Some(&place),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ids(&with_place), ["minecraft:bone", "minecraft:book"]);
+    let without = data
+        .roll_container_with(
+            "minecraft:chests/simple_dungeon",
+            &mut LegacyRandom::new(2),
+            ContainerLootContext::default(),
+        )
+        .unwrap();
+    assert_eq!(ids(&without), ["minecraft:bone"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_overlay_modifier_json_drops_the_lower_definition() {
+    let (root, _) = pig_fixture("overlay-bad", &[]);
+    let files = [(
+        "loot_modifiers/test:pig_ham".to_owned(),
+        vec![b"{".to_vec()],
+    )];
+    let defaults = crate::item_defaults::read(&root).unwrap();
+    let data = LootData::load(&root, &PackOverlay::new(&files), &defaults).unwrap();
+    assert!(
+        data.global_loot_modifiers()
+            .errors
+            .iter()
+            .any(|e| e.contains("data/test/loot_modifiers/pig_ham.json")),
+        "{:?}",
+        data.global_loot_modifiers().errors
+    );
+    let items = data.roll_entity(
+        "minecraft:entities/pig",
+        &mut LegacyRandom::new(1),
+        &EntityLootParams::default(),
+    );
+    assert_eq!(ids(&items), ["minecraft:porkchop"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn invalid_overlay_list_file_keeps_earlier_entries() {
+    let (root, _) = pig_fixture("overlay-list", &[]);
+    let defaults = crate::item_defaults::read(&root).unwrap();
+    for body in [
+        br#"{"replace":true,"entries":"test:pig_ham"}"#.as_slice(),
+        br#"{"replace":true,"entries":[1]}"#.as_slice(),
+        br#"{"replace":"yes","entries":[]}"#.as_slice(),
+    ] {
+        let files = [(
+            "loot_modifiers/neoforge:global_loot_modifiers".to_owned(),
+            vec![body.to_vec()],
+        )];
+        let data = LootData::load(&root, &PackOverlay::new(&files), &defaults).unwrap();
+        assert!(
+            data.global_loot_modifiers()
+                .errors
+                .iter()
+                .any(|e| e.contains("data/neoforge/loot_modifiers/global_loot_modifiers.json")),
+            "{:?}",
+            data.global_loot_modifiers().errors
+        );
+        let items = data.roll_entity(
+            "minecraft:entities/pig",
+            &mut LegacyRandom::new(1),
+            &EntityLootParams::default(),
+        );
+        assert_eq!(
+            ids(&items),
+            ["minecraft:porkchop", "minecraft:cooked_porkchop"]
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}

@@ -135,7 +135,10 @@ fn load_modifier_files(
                     out.remove(id);
                 }
             }
-            Err(error) => report(errors, format!("loot modifier {file_name}: {error}")),
+            Err(error) => {
+                out.remove(id);
+                report(errors, format!("loot modifier {file_name}: {error}"));
+            }
         }
     }
 }
@@ -168,22 +171,65 @@ fn load_global_list(root: &Path, overlay: &PackOverlay, errors: &mut Vec<String>
 }
 
 fn apply_list_file(bytes: &[u8], entries: &mut Vec<String>, errors: &mut Vec<String>) {
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) => {
-            if value["replace"].as_bool() == Some(true) {
-                entries.clear();
-            }
-            entries.extend(
-                value["entries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned),
-            );
+    let value = match serde_json::from_slice::<Value>(bytes) {
+        Ok(value) => value,
+        Err(error) => {
+            report(errors, format!("loot modifier {GLOBAL_LIST_FILE}: {error}"));
+            return;
         }
-        Err(error) => report(errors, format!("loot modifier {GLOBAL_LIST_FILE}: {error}")),
+    };
+    let Some(object) = value.as_object() else {
+        report(
+            errors,
+            format!("loot modifier {GLOBAL_LIST_FILE}: root must be an object"),
+        );
+        return;
+    };
+    // Missing `replace` keeps earlier entries, matching the previous valid-file path.
+    let replace = match object.get("replace") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            report(
+                errors,
+                format!("loot modifier {GLOBAL_LIST_FILE}: \"replace\" must be a bool"),
+            );
+            return;
+        }
+    };
+    // Missing `entries` appends nothing, matching the previous valid-file path.
+    let added = match object.get("entries") {
+        None => Vec::new(),
+        Some(Value::Array(list)) => {
+            let mut added = Vec::with_capacity(list.len());
+            for entry in list {
+                let Some(id) = entry.as_str() else {
+                    report(
+                        errors,
+                        format!(
+                            "loot modifier {GLOBAL_LIST_FILE}: \"entries\" must be an array of strings"
+                        ),
+                    );
+                    return;
+                };
+                added.push(id.to_owned());
+            }
+            added
+        }
+        Some(_) => {
+            report(
+                errors,
+                format!(
+                    "loot modifier {GLOBAL_LIST_FILE}: \"entries\" must be an array of strings"
+                ),
+            );
+            return;
+        }
+    };
+    if replace {
+        entries.clear();
     }
+    entries.extend(added);
 }
 
 fn parse_modifier(

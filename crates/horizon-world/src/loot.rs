@@ -2648,9 +2648,26 @@ impl<R: RandomSource> Context<'_, R> {
             return;
         }
         let modifiers = self.data.global_loot_modifiers.entries.clone();
-        for modifier in modifiers {
-            if !modifier.conditions.iter().all(|c| self.condition(c)) {
-                continue;
+        'modifiers: for modifier in modifiers {
+            if self.thrown {
+                return;
+            }
+            for c in &modifier.conditions {
+                if self.thrown {
+                    return;
+                }
+                if !self.condition(c) {
+                    if self.thrown {
+                        return;
+                    }
+                    continue 'modifiers;
+                }
+                if self.thrown {
+                    return;
+                }
+            }
+            if self.thrown {
+                return;
             }
             match &modifier.kind {
                 modifiers::ModifierKind::AddTable { table } => {
@@ -2661,6 +2678,9 @@ impl<R: RandomSource> Context<'_, R> {
                     self.table_raw(table, &json, &mut |c, stack| {
                         c.data.split(stack, items);
                     });
+                    if self.thrown {
+                        return;
+                    }
                 }
             }
         }

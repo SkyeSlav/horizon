@@ -38,23 +38,25 @@ impl<R: RandomSource> LootContext<'_, R> {
         id: &str,
     ) -> Vec<ItemStack> {
         let root = horizon_world::loot::RootRollGuard::enter();
-        let mut items = self.roll(table, random);
+        let (mut items, aborted) = self.roll_status(table, random);
         self.query.finish(Some(id));
-        if root.is_some() {
+        if root.is_some() && !aborted {
             self.apply_global_modifiers(random, &mut items);
         }
         items
     }
     pub(super) fn evaluate_root(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
         let root = horizon_world::loot::RootRollGuard::enter();
-        let mut items = self.roll(table, random);
+        let (mut items, aborted) = self.roll_status(table, random);
         self.query.finish(None);
-        if root.is_some() {
+        if root.is_some() && !aborted {
             self.apply_global_modifiers(random, &mut items);
         }
         items
     }
     /// Append matching `neoforge:add_table` results after a root roll.
+    /// An aborted add_table keeps stacks emitted before the abort and skips
+    /// later modifiers.
     pub(super) fn apply_global_modifiers(&self, random: &mut R, items: &mut Vec<ItemStack>) {
         if self.items.global_loot_modifiers.is_empty() {
             return;
@@ -70,7 +72,11 @@ impl<R: RandomSource> LootContext<'_, R> {
             match &modifier.kind {
                 horizon_world::loot::modifiers::ModifierKind::AddTable { table } => {
                     if let Some(json) = self.items.loot.get(table) {
-                        items.extend(self.roll(json, random));
+                        let (extra, aborted) = self.roll_status(json, random);
+                        items.extend(extra);
+                        if aborted {
+                            return;
+                        }
                     }
                 }
             }
@@ -144,9 +150,14 @@ impl Items {
                 sequences,
             ) {
                 let random = sequences.0.get(seq, sequences.1);
-                let mut drops =
-                    self.roll_block_table(table, &block.name, &block.properties, roll, random);
-                if root.is_some() {
+                let (mut drops, aborted) = self.roll_block_table_status(
+                    table,
+                    &block.name,
+                    &block.properties,
+                    roll,
+                    random,
+                );
+                if root.is_some() && !aborted {
                     self.apply_block_modifiers(
                         &block.name,
                         &block.properties,
@@ -158,9 +169,9 @@ impl Items {
                 }
                 return drops;
             }
-            let mut drops =
-                self.roll_block_table(table, &block.name, &block.properties, roll, random);
-            if root.is_some() {
+            let (mut drops, aborted) =
+                self.roll_block_table_status(table, &block.name, &block.properties, roll, random);
+            if root.is_some() && !aborted {
                 self.apply_block_modifiers(
                     &block.name,
                     &block.properties,
@@ -193,9 +204,9 @@ impl Items {
             match table.get("random_sequence").and_then(Value::as_str) {
                 Some(sequence) => {
                     let random = sequences.get(sequence, seed);
-                    let mut drops =
+                    let (mut drops, aborted) =
                         self.interact_roll(table, &block.name, &block.properties, random);
-                    if root.is_some() {
+                    if root.is_some() && !aborted {
                         let ctx = LootContext::new(self, &block.name, &block.properties);
                         ctx.query.finish(Some(id));
                         ctx.apply_global_modifiers(random, &mut drops);
@@ -203,9 +214,9 @@ impl Items {
                     drops
                 }
                 None => {
-                    let mut drops =
+                    let (mut drops, aborted) =
                         self.interact_roll(table, &block.name, &block.properties, random);
-                    if root.is_some() {
+                    if root.is_some() && !aborted {
                         let ctx = LootContext::new(self, &block.name, &block.properties);
                         ctx.query.finish(Some(id));
                         ctx.apply_global_modifiers(random, &mut drops);
