@@ -10,6 +10,7 @@ use crate::{
     blocks::{BlockFacts, Fluid, MAP_COLORS},
     chunk::Chunk,
     fast_hash::FxHashMap,
+    hud::Rect,
     world::World,
 };
 use std::time::{Duration, Instant};
@@ -245,25 +246,29 @@ impl View {
             u.abs() <= half && v.abs() <= half
         }
     }
-    /// Pin `(u, v)` to the rim in its direction from the centre.
-    pub fn clamp_marker(&self, u: f64, v: f64) -> (f64, f64) {
+    /// Fit the entire icon, normalizing first so even huge finite offsets keep their direction.
+    fn fit_icon(&self, u: f64, v: f64, scale: f64, half_icon: f64) -> Option<(f64, f64)> {
         let half = SIZE as f64 / 2.0;
-        if self.round {
-            let rim = half - BORDER_INSET;
-            let d = (u * u + v * v).sqrt();
-            if d <= rim || d == 0.0 {
-                (u, v)
-            } else {
-                (u * rim / d, v * rim / d)
-            }
+        let extent = if self.round {
+            (half - BORDER_INSET) * scale - half_icon * std::f64::consts::SQRT_2
         } else {
-            let m = u.abs().max(v.abs());
-            if m <= half || m == 0.0 {
-                (u, v)
-            } else {
-                (u * half / m, v * half / m)
-            }
+            half * scale - half_icon
+        };
+        if extent < 0.0 {
+            return None;
         }
+        let m = u.abs().max(v.abs());
+        if m == 0.0 {
+            return Some((0.0, 0.0));
+        }
+        let (x, y) = (u / m, v / m);
+        let limit = if self.round {
+            extent / x.hypot(y)
+        } else {
+            extent
+        };
+        let reach = (m * scale).min(limit);
+        Some((x * reach, y * reach))
     }
 }
 
@@ -275,13 +280,13 @@ pub const MAX_LABEL_CHARS: usize = 24;
 const BORDER_INSET: f64 = 1.5;
 
 /// A marker after projection, ready to draw on the HUD map.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PlacedMarker {
     /// Offset from the map centre in GUI pixels (x right, y down).
     pub dx: f32,
     pub dy: f32,
     /// Atlas sprite, or `None` for a coloured dot.
-    pub sprite: Option<String>,
+    pub sprite: Option<Rect>,
     /// Tint or dot colour as `0xRRGGBB`.
     pub rgb: u32,
     /// Label beside the icon; empty draws none.
@@ -294,29 +299,46 @@ pub fn place_markers(
     size: f32,
     dimension: &str,
     markers: &[mod_api::MinimapMarker],
+    lookup: impl Fn(&str) -> Option<Rect>,
 ) -> Vec<PlacedMarker> {
     if !size.is_finite() || size <= 0.0 {
         return Vec::new();
     }
     let scale = f64::from(size) / SIZE as f64;
     let mut out = Vec::new();
-    for marker in markers.iter().take(MAX_MARKERS) {
+    for marker in markers.iter().take(1024) {
+        if out.len() == MAX_MARKERS {
+            break;
+        }
+        if marker.sprite.as_ref().is_some_and(|s| s.len() > 256) {
+            continue;
+        }
         if marker.dimension.as_deref().is_some_and(|d| d != dimension) {
             continue;
         }
-        let Some((mut u, mut v)) = view.project(marker.at) else {
+        let Some((u, v)) = view.project(marker.at) else {
             continue;
         };
-        if !view.marker_visible(u, v) {
-            if !marker.clamp_to_edge {
-                continue;
-            }
-            (u, v) = view.clamp_marker(u, v);
+        if !marker.clamp_to_edge && !view.marker_visible(u, v) {
+            continue;
         }
+        let half_icon = if marker.sprite.is_some() { 4.0 } else { 1.5 };
+        let Some((dx, dy)) = view.fit_icon(u, v, scale, half_icon) else {
+            continue;
+        };
+        let sprite = match marker.sprite.as_deref() {
+            Some(name) => {
+                let Some(rect) = lookup(name) else {
+                    continue;
+                };
+                Some(rect)
+            }
+            None => None,
+        };
         out.push(PlacedMarker {
-            dx: (u * scale) as f32,
-            dy: (v * scale) as f32,
-            sprite: marker.sprite.clone(),
+            dx: dx as f32,
+            dy: dy as f32,
+            sprite,
             rgb: marker.rgb,
             label: truncate_label(&marker.label),
         });
@@ -325,7 +347,11 @@ pub fn place_markers(
 }
 
 fn truncate_label(label: &str) -> String {
-    label.chars().take(MAX_LABEL_CHARS).collect()
+    label
+        .chars()
+        .take(MAX_LABEL_CHARS)
+        .filter(|c| !c.is_control() && *c != '§')
+        .collect()
 }
 
 /// `MapColor.getColorFromPackedId` as RGBA.
@@ -380,6 +406,10 @@ pub struct Minimap {
     pub image: Vec<u8>,
 }
 impl Minimap {
+    /// Camera used for the cached terrain pixels.
+    pub fn composed_view(&self) -> Option<View> {
+        self.composed
+    }
     /// Forget everything (a new world or dimension, or the minimap turned off).
     pub fn clear(&mut self) {
         let palette = self.palette.take();
@@ -476,7 +506,7 @@ impl Minimap {
                         self.image[o..o + 4].copy_from_slice(&[0; 4]);
                         continue;
                     }
-                    d > half - 1.5
+                    d > half - BORDER_INSET
                 } else {
                     i == 0 || j == 0 || i == SIZE - 1 || j == SIZE - 1
                 };
@@ -815,7 +845,16 @@ mod tests {
     }
 
     fn placed(view: &View, markers: &[mod_api::MinimapMarker]) -> Vec<PlacedMarker> {
-        place_markers(view, SIZE as f32, "minecraft:overworld", markers)
+        place_markers(view, SIZE as f32, "minecraft:overworld", markers, |id| {
+            (id == "test").then_some(Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+                w: 8,
+                h: 8,
+            })
+        })
     }
 
     #[test]
@@ -864,7 +903,7 @@ mod tests {
         far.clamp_to_edge = true;
         let on_square = placed(&square, &[far.clone()]);
         assert_eq!(on_square.len(), 1);
-        assert_eq!((on_square[0].dx, on_square[0].dy), (64.0, 0.0));
+        assert_eq!((on_square[0].dx, on_square[0].dy), (62.5, 0.0));
 
         far.clamp_to_edge = false;
         assert!(placed(&square, &[far.clone()]).is_empty());
@@ -873,7 +912,7 @@ mod tests {
         far.clamp_to_edge = true;
         let on_round = placed(&square, &[far.clone()]);
         assert_eq!(on_round.len(), 1);
-        assert!((on_round[0].dx - 62.5).abs() < 1e-4);
+        assert!((on_round[0].dx - (62.5 - 1.5 * std::f32::consts::SQRT_2)).abs() < 1e-4);
         assert_eq!(on_round[0].dy, 0.0);
 
         far.clamp_to_edge = false;
@@ -892,7 +931,7 @@ mod tests {
         let out = placed(&view, &[clamped]);
         assert_eq!(out.len(), 1);
         let d = (out[0].dx * out[0].dx + out[0].dy * out[0].dy).sqrt();
-        assert!((d - 62.5).abs() < 1e-3);
+        assert!((d - (62.5 - 1.5 * std::f32::consts::SQRT_2)).abs() < 1e-3);
         assert!(out[0].dx > 0.0 && out[0].dy > 0.0);
     }
 
@@ -909,6 +948,7 @@ mod tests {
             SIZE as f32,
             "minecraft:the_nether",
             &[marker([0.0, 0.0])],
+            |_| None,
         );
         assert_eq!(nether.len(), 1);
     }
@@ -918,6 +958,27 @@ mod tests {
         let view = north_up();
         assert!(placed(&view, &[marker([f64::NAN, 0.0])]).is_empty());
         assert!(placed(&view, &[marker([0.0, f64::INFINITY])]).is_empty());
+    }
+
+    #[test]
+    fn hidden_entries_leave_room_for_a_finite_distant_sprite() {
+        let mut view = north_up();
+        view.round = true;
+        let mut hidden = marker([0.0, 0.0]);
+        hidden.dimension = Some("minecraft:the_nether".into());
+        let mut markers = vec![hidden; 64];
+        markers.extend(vec![marker([f64::NAN, 0.0]); 64]);
+        let mut unknown = marker([0.0, 0.0]);
+        unknown.sprite = Some("missing".into());
+        markers.extend(vec![unknown; 64]);
+        let mut far = marker([f64::MAX, f64::MAX]);
+        far.sprite = Some("test".into());
+        far.clamp_to_edge = true;
+        markers.push(far);
+        let out = placed(&view, &markers);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].dx > 39.0 && out[0].dy > 39.0);
+        assert!((out[0].dx + 4.0).hypot(out[0].dy + 4.0) <= 62.501);
     }
 
     #[test]

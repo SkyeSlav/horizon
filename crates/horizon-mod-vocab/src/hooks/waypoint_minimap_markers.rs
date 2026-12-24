@@ -10,7 +10,9 @@ pub trait Hooks {
     /// and under the player arrow and the north letter. A marker for another
     /// dimension is never drawn; `None` follows the player. A sprite the
     /// atlas lacks is left out. Non-finite positions draw nothing. The
-    /// engine caps markers per frame and truncates long labels. Asked every
+    /// engine scans up to 1024 entries in dispatch order and places up to 64.
+    /// Sprite names over 256 bytes are skipped. Labels use up to 24 characters
+    /// and hide when they cannot fit. Asked every
     /// frame a minimap is shown, so keep it cheap. The map-owning mod needs
     /// no change: any listening mod may contribute markers.
     #[hook(

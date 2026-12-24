@@ -223,18 +223,29 @@ impl Game<'_> {
                 (180.0 + view.yaw, None)
             };
             let collected = self.native_minimap_markers_now();
-            let markers = place_markers(&view, map_size, self.dim.id(), &collected);
-            let look = extras_hud::MinimapMarkersLook {
-                look: extras_hud::MinimapLook {
-                    corner: map_corner,
-                    size: map_size,
-                    image,
-                    arrow,
-                    north,
-                },
-                markers,
+            let composed = self.extras.minimap.composed_view().unwrap_or(view);
+            let markers = place_markers(&composed, map_size, self.dim.id(), &collected, |id| {
+                atlas.gui_lookup(id)
+            });
+            let look = extras_hud::MinimapLook {
+                corner: map_corner,
+                size: map_size,
+                image,
+                arrow,
+                north,
             };
-            extras_hud::draw_minimap_markers(batch, atlas, &mut corners, &look);
+            if markers.is_empty() {
+                extras_hud::draw_minimap(batch, atlas, &mut corners, &look);
+            } else {
+                extras_hud::draw_minimap_markers(
+                    batch,
+                    atlas,
+                    &mut corners,
+                    &look,
+                    &markers,
+                    composed.round,
+                );
+            }
         }
         self.draw_pvp_hud(batch, &mut corners);
         self.native_render_gui_post(batch, &mut corners);

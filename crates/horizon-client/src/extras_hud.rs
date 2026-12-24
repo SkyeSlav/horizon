@@ -23,12 +23,6 @@ pub struct MinimapLook {
     pub north: Option<(f32, f32)>,
 }
 
-/// A minimap look plus the markers drawn over its image and under the
-/// player arrow and the rim's N.
-pub struct MinimapMarkersLook {
-    pub look: MinimapLook,
-    pub markers: Vec<PlacedMarker>,
-}
 #[horizon_mod_api_macros::replaceable]
 pub fn draw_minimap(
     batch: &mut HudBatch,
@@ -36,29 +30,17 @@ pub fn draw_minimap(
     corners: &mut Corners,
     look: &MinimapLook,
 ) {
-    draw_minimap_markers(
-        batch,
-        atlas,
-        corners,
-        &MinimapMarkersLook {
-            look: MinimapLook {
-                corner: look.corner,
-                size: look.size,
-                image: look.image,
-                arrow: look.arrow,
-                north: look.north,
-            },
-            markers: Vec::new(),
-        },
-    );
+    draw_minimap_markers(batch, atlas, corners, look, &[], false);
 }
 
-#[horizon_mod_api_macros::replaceable]
+/// Draw a map with marker icons between terrain and the player arrow.
 pub fn draw_minimap_markers(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
     corners: &mut Corners,
-    with_markers: &MinimapMarkersLook,
+    look: &MinimapLook,
+    markers: &[PlacedMarker],
+    round: bool,
 ) {
     let MinimapLook {
         corner,
@@ -66,8 +48,7 @@ pub fn draw_minimap_markers(
         image,
         arrow,
         north,
-    } = with_markers.look;
-    let markers: &[PlacedMarker] = &with_markers.markers;
+    } = *look;
     let (x, y) = corners.place(corner, size, size);
     batch.rect_uv(x, y, size, size, image, u32::MAX);
     let (cx, cy) = (x + size / 2.0, y + size / 2.0);
@@ -76,19 +57,19 @@ pub fn draw_minimap_markers(
         let my = cy + marker.dy;
         let [_, r, g, b] = marker.rgb.to_be_bytes();
         let tint = rgba(r, g, b, 255);
-        match marker.sprite.as_deref() {
+        match marker.sprite {
             None => {
                 batch.fill(atlas, mx - 1.5, my - 1.5, 3.0, 3.0, tint);
             }
-            Some(name) => {
-                let Some(sprite) = atlas.gui_lookup(name) else {
-                    continue;
-                };
+            Some(sprite) => {
                 batch.rect_uv(mx - 4.0, my - 4.0, 8.0, 8.0, sprite, tint);
             }
         }
         if !marker.label.is_empty() {
-            batch.text(atlas, &marker.label, mx + 5.0, my - 4.0, tint, true);
+            let width = HudBatch::text_width(atlas, &marker.label);
+            if let Some((tx, ty)) = marker_label(size, round, marker.dx, marker.dy, width) {
+                batch.text(atlas, &marker.label, cx + tx, cy + ty, tint, true);
+            }
         }
     }
     if let Some(r) = atlas.sprites.get("map/decorations/player").copied() {
@@ -115,6 +96,36 @@ pub fn draw_minimap_markers(
             rgba(255, 255, 255, 255),
             true,
         );
+    }
+}
+
+/// Leave room for the shadow. Near the edge, try the inside of the map,
+/// omitting labels that cannot fit on either side of the icon.
+fn marker_label(size: f32, round: bool, dx: f32, dy: f32, width: f32) -> Option<(f32, f32)> {
+    let rim = size / 2.0 - 2.0;
+    if rim < 6.0 {
+        return None;
+    }
+    let y = dy.clamp(-rim + 6.0, rim - 6.0);
+    let span = if round {
+        (rim * rim - (y.abs() + 6.0).powi(2)).max(0.0).sqrt()
+    } else {
+        rim
+    };
+    let x = if dx + 5.0 + width + 1.0 <= span {
+        dx + 5.0
+    } else {
+        dx - 6.0 - width
+    };
+    (x >= -span && x + width + 1.0 <= span).then_some((x, y - 4.0))
+}
+
+#[test]
+fn edge_marker_labels_stay_inside_the_map() {
+    for round in [false, true] {
+        let (x, y) = marker_label(128.0, round, 60.0, 0.0, 30.0).unwrap();
+        assert!(x + 30.0 < 56.0 && x >= -62.0 && y == -4.0);
+        assert!(marker_label(16.0, round, 0.0, 0.0, 30.0).is_none());
     }
 }
 
