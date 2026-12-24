@@ -158,13 +158,6 @@ impl Game<'_> {
                     .and_then(|r| r.initial_data_maps.take())
                 {
                     self.install_remote_data_maps(&bytes)?;
-                } else {
-                    // This server sent no data-map sync: the last world's
-                    // transformables must not carry into it.
-                    if let Some(remote) = self.remote.as_mut() {
-                        remote.data_maps = None;
-                    }
-                    self.install_remote_block_maps();
                 }
                 self.refresh_render_visibility();
                 self.test_highlights.clear();

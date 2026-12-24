@@ -376,8 +376,6 @@ impl Game<'_> {
                         remote.quiet_commands = false;
                         remote.custom_books = false;
                     }
-                    // The next server's transformables are its own to send.
-                    self.clear_transformables();
                     self.clear_lod_for_world_entry();
                     if let Some(remote) = &self.remote {
                         remote.session.reset_far_terrain();
