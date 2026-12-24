@@ -92,11 +92,20 @@ provider through `owner()`.
 
 ## Proxy metadata
 
-Block capabilities are non-proxyable by default. The defining mod can call
-`r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded to other
-blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit value,
-including from another mod, is allowed; an opposite explicit value refuses registration rather than
-letting the last writer win. Merely reading the default `false` does not explicitly mark it.
+Block capabilities are non-proxyable by default, except the game's built-in transfer
+capabilities. `horizon:items`, `horizon:fluids`, `horizon:energy`, `horizon:energy_long` and
+`horizon:storage` arrive marked proxyable, matching NeoForge's default for its standard transfer
+capabilities. `horizon:storage` is the by-kind view of the same container `horizon:items` reaches,
+and `horizon:energy_long` is the 64-bit view of the same energy access as `horizon:energy`, so both
+pairs are marked together. `horizon:kinetic` stays unmarked: forwarding a kinetic query joins a
+rotation network whose speed, stress and direction belong to the component the query lands on, so
+that mark is left to the mod that defines the network. The defining mod of any other capability
+can call `r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded
+to other blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit
+value, including from another mod, is allowed; an opposite explicit value refuses registration
+rather than letting the last writer win. That includes a mod marking a built-in transfer
+capability `false` after the game has seeded `true`. Merely reading the default `false` does not
+explicitly mark it.
 
 During registration, `r.block_capability_names()` and `r.block_capability_proxyable(name)` expose
 the capabilities discovered so far. After publication, use `block_capability_names(host)`,

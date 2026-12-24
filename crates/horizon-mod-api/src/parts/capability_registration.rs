@@ -8,9 +8,15 @@ impl PartRegistrar {
             mod_vocab::__private::parts_installation::builtin_block_capabilities()
         {
             parts.block_capability_order.push(name);
-            parts
-                .block_capability_metadata
-                .insert(name, (Arc::from(handler), None));
+            parts.block_capability_metadata.insert(
+                name,
+                (
+                    Arc::from(handler),
+                    mod_vocab::__private::parts_installation::builtin_block_capability_proxyable(
+                        name,
+                    ),
+                ),
+            );
         }
         parts
     }
