@@ -533,6 +533,25 @@ impl Game<'_> {
         Some(self.inventory.clone())
     }
 
+    /// True when `id` is in `tree` and its parent chain reaches a root.
+    /// Bounded by the tree length so a cycle cannot loop forever. Used by
+    /// both local advancement reads so they agree on which ids are held.
+    fn advancement_chain_reaches_root(tree: &horizon_client::advancements::Tree, id: &str) -> bool {
+        let Some(mut current) = tree.get(id) else {
+            return false;
+        };
+        for _ in 0..=tree.list.len() {
+            match current.parent.as_deref() {
+                None => return true,
+                Some(parent) => match tree.get(parent) {
+                    Some(next) => current = next,
+                    None => return false,
+                },
+            }
+        }
+        false
+    }
+
     /// The local player's synced progress on advancement `id`, from the tree and
     /// progress the server sent this client, as the advancements screen reads
     /// them. None outside a logged-in client world and for an id the client
@@ -545,21 +564,32 @@ impl Game<'_> {
         let tree = &self.adv.tree;
         let advancement = tree.get(&id.to_string())?;
         // A held child whose parent chain does not reach a root is not part of
-        // the tree the screen shows: treat it as unknown. Bounded so a cycle
-        // cannot loop forever.
-        let mut current = advancement;
-        for _ in 0..=tree.list.len() {
-            match current.parent.as_deref() {
-                None => {
-                    return Some(super::advancements::progress_snapshot(
-                        advancement,
-                        &self.adv.progress,
-                    ));
-                }
-                Some(parent) => current = tree.get(parent)?,
+        // the tree the screen shows: treat it as unknown.
+        if !Self::advancement_chain_reaches_root(tree, &advancement.id) {
+            return None;
+        }
+        Some(super::advancements::progress_snapshot(
+            advancement,
+            &self.adv.progress,
+        ))
+    }
+
+    /// The ids of the advancements this client holds, in tree order. None
+    /// outside a logged-in client world. A logged-in client that holds
+    /// nothing yet returns an empty list. Sends nothing.
+    pub(in crate::game) fn local_advancement_ids(&self) -> Option<Vec<mod_api::Identifier>> {
+        self.native_session()?;
+        let tree = &self.adv.tree;
+        let mut ids = Vec::new();
+        for advancement in &tree.list {
+            if !Self::advancement_chain_reaches_root(tree, &advancement.id) {
+                continue;
+            }
+            if let Ok(id) = mod_api::Identifier::parse(&advancement.id) {
+                ids.push(id);
             }
         }
-        None
+        Some(ids)
     }
 
     /// Two of the local player's 36 main inventory slots swapped, hotbar first
@@ -2252,13 +2282,47 @@ pub(super) mod tests {
     /// partial with the packet's real obtained date, and complete; unknown,
     /// orphan, removed, and reset-away ids read `None`, as does a read with
     /// no logged-in client world. A snapshot already read does not change
-    /// when later progress arrives.
+    /// when later progress arrives. `local_advancement_ids` lists exactly
+    /// the ids that progress read answers `Some` for, in tree order, `None`
+    /// before login and an empty list while logged in before the tree
+    /// arrives; orphans and cycles stay out of both reads.
     #[test]
     #[ignore = "daily"]
     fn local_advancement_progress_reads_the_synced_tree() {
+        use horizon_client::advancements::{Advancement, Tree};
         use horizon_protocol::packets::play::{
             Advancement as WireAdvancement, Clientbound, UpdateAdvancements,
         };
+        use std::sync::Arc;
+        fn listed_matches_progress(game: &Game<'_>, extra: &[mod_api::Identifier]) {
+            let listed = game
+                .local_advancement_ids()
+                .expect("logged-in enumeration returns a list");
+            for id in &listed {
+                assert!(
+                    game.local_advancement_progress(id).is_some(),
+                    "listed id {id} must read Some through local_advancement_progress"
+                );
+            }
+            for advancement in &game.adv.tree.list {
+                if let Ok(id) = mod_api::Identifier::parse(&advancement.id) {
+                    let held = game.local_advancement_progress(&id).is_some();
+                    assert_eq!(
+                        listed.contains(&id),
+                        held,
+                        "enumeration and the single-id read must agree on {id}"
+                    );
+                }
+            }
+            for id in extra {
+                let held = game.local_advancement_progress(id).is_some();
+                assert_eq!(
+                    listed.contains(id),
+                    held,
+                    "enumeration and the single-id read must agree on {id}"
+                );
+            }
+        }
         fn wire(id: &str, parent: Option<&str>, requirements: Vec<Vec<&str>>) -> WireAdvancement {
             WireAdvancement {
                 id: id.to_owned(),
@@ -2280,9 +2344,20 @@ pub(super) mod tests {
         with_client_game(|game| {
             // No logged-in client world yet.
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(game.local_advancement_ids(), None);
             let _server = logged_client(game);
             // Logged in, but no tree sent yet: unknown, not not-started.
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(game.local_advancement_ids(), Some(Vec::new()));
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: true,
                 added: vec![
@@ -2331,6 +2406,21 @@ pub(super) mod tests {
             assert!(!fresh.done);
             assert_eq!(game.local_advancement_progress(&orphan), None);
             assert_eq!(game.local_advancement_progress(&missing), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![two_step.clone(), untouched.clone()]),
+                "held and untouched ids list in tree order; the orphan stays out"
+            );
+            let held_list = game.local_advancement_ids().unwrap();
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             // Completing the last group flips done; the earlier snapshot stays.
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: false,
@@ -2363,6 +2453,25 @@ pub(super) mod tests {
                 show: false,
             });
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![untouched.clone()]),
+                "a removal drops the id from the next list"
+            );
+            assert_eq!(
+                held_list,
+                vec![two_step.clone(), untouched.clone()],
+                "a list already read does not change when a later removal arrives"
+            );
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             // Give `untouched` obtained progress so the reset has something to clear.
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: false,
@@ -2402,6 +2511,84 @@ pub(super) mod tests {
             );
             assert_eq!(after_reset.completed_requirements, 0);
             assert!(!after_reset.done);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![untouched.clone()]),
+                "a reset lists only the replacement tree's ids"
+            );
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
+
+            // A cycle present in a locally loaded tree: both ids stay out,
+            // the bounded walk returns, and the single-id read agrees.
+            let cycle_a = mod_api::Identifier::parse("testmod:cycle_a").unwrap();
+            let cycle_b = mod_api::Identifier::parse("testmod:cycle_b").unwrap();
+            let mut cycle = Tree::default();
+            for (id, parent) in [
+                ("testmod:cycle_a", "testmod:cycle_b"),
+                ("testmod:cycle_b", "testmod:cycle_a"),
+            ] {
+                let index = cycle.list.len();
+                cycle.by_id.insert(id.to_owned(), index);
+                cycle.list.push(Advancement {
+                    id: id.to_owned(),
+                    parent: Some(parent.to_owned()),
+                    display: None,
+                    criteria: Vec::new(),
+                    requirements: vec![vec!["done".into()]],
+                    rewards: Default::default(),
+                });
+            }
+            game.adv.tree = Arc::new(cycle);
+            assert_eq!(game.local_advancement_progress(&cycle_a), None);
+            assert_eq!(game.local_advancement_progress(&cycle_b), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(Vec::new()),
+                "a parent cycle is excluded from the list"
+            );
+            listed_matches_progress(game, &[cycle_a, cycle_b]);
+
+            // The same pair arriving as a packet never enters the tree.
+            game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
+                reset: true,
+                added: vec![
+                    wire(
+                        "testmod:cycle_a",
+                        Some("testmod:cycle_b"),
+                        vec![vec!["done"]],
+                    ),
+                    wire(
+                        "testmod:cycle_b",
+                        Some("testmod:cycle_a"),
+                        vec![vec!["done"]],
+                    ),
+                ],
+                removed: Vec::new(),
+                progress: Vec::new(),
+                show: false,
+            }))
+            .unwrap();
+            assert_eq!(
+                game.local_advancement_progress(
+                    &mod_api::Identifier::parse("testmod:cycle_a").unwrap()
+                ),
+                None
+            );
+            assert_eq!(
+                game.local_advancement_progress(
+                    &mod_api::Identifier::parse("testmod:cycle_b").unwrap()
+                ),
+                None
+            );
+            assert_eq!(game.local_advancement_ids(), Some(Vec::new()));
         });
     }
 
