@@ -124,7 +124,12 @@ pub(super) struct Level {
     slots: HashMap<(Pos, usize), KeptSlot>,
     /// Each decorated pot's saved tag before this transaction first wrote it. None where
     /// the pot had no saved entity yet. An abort puts the tag back exactly, including
-    /// provenance identity and quarantine holds stored on the item.
+    /// provenance identity and quarantine holds stored on the item. The snapshot belongs
+    /// to the pot that was at that position when it was taken: an unjournaled block write
+    /// that replaces the pot (`note_unjournaled_block`, `same_block` false) drops the
+    /// snapshot from every open transaction of this dimension, because it belongs to the
+    /// dead pot. A later `journal_saved_pot` captures the replacement pot fresh, and an
+    /// ordinary abort with no replacement still restores.
     saved_pots: HashMap<Pos, Option<horizon_core::nbt::Tag>>,
     /// Each block's state before this transaction first wrote it.
     blocks: HashMap<Pos, BlockStateId>,
@@ -947,6 +952,17 @@ impl Game<'_> {
                 level.unjournaled_blocks.insert((pos[0], pos[1], pos[2]));
             }
         }
+        // A snapshot taken before this replacement belongs to the dead pot. Drop it from
+        // every open transaction of this dimension so abort cannot restore it into a
+        // replacement pot. A later journal_saved_pot captures the replacement fresh.
+        if replaced {
+            let key = (pos[0], pos[1], pos[2]);
+            for level in self.transactions.iter_mut() {
+                if level.dimension == Some(dim) {
+                    level.saved_pots.remove(&key);
+                }
+            }
+        }
     }
     /// Removes the block entity at `pos`, kept whole by the open transaction in this level,
     /// which puts it back if it aborts: a block write in the transaction that drops it, so later
@@ -1006,7 +1022,10 @@ impl Game<'_> {
     }
     /// Keeps a decorated pot's saved tag as it is, if a transaction is open in this level
     /// and hasn't yet. Capability writes to the pot journal this tag so an abort restores
-    /// the held stack, including provenance identity and quarantine holds.
+    /// the held stack, including provenance identity and quarantine holds. The snapshot
+    /// is tied to the pot that is there now: if an unjournaled block write later replaces
+    /// that pot, `note_unjournaled_block` drops this snapshot, and a later call here
+    /// captures the replacement pot. An abort with no replacement still restores.
     pub(super) fn journal_saved_pot(&mut self, pos: Pos) {
         let dim = self.dim;
         let Some(level) = entities::open_in(&mut self.transactions, dim) else {

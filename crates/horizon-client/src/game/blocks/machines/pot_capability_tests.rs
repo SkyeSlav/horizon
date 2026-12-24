@@ -6,7 +6,7 @@ use crate::game::{api_values::TryIntoApi, spill};
 use horizon_client::{chunk::Chunk, items::ItemStack, save};
 use horizon_core::{geometry::Direction, nbt::Tag, position::BlockPos};
 use horizon_world::level::LevelAccess;
-use mod_api::{ItemResource, run_transaction};
+use mod_api::{Host, ItemResource, run_transaction};
 
 const POS: [i32; 3] = [2, 64, 2];
 
@@ -246,5 +246,288 @@ fn storage_presence_and_coverage_agree_for_decorated_pots() {
             game.level_has_item_capability(level, POS, Some(Direction::West)),
             Some(true)
         );
+    });
+}
+
+const COMPARATOR: BlockPos = BlockPos::new(3, 64, 2);
+
+fn comparator_pending(game: &Game<'_>) -> bool {
+    let state = game.world.block(COMPARATOR.x, COMPARATOR.y, COMPARATOR.z);
+    let kind = horizon_core::ticks::TickTypeId(u32::from(game.res.behaviours().block(state).0));
+    game.block_ticks.blocks.has_scheduled(COMPARATOR, kind)
+}
+
+fn level_ticks(game: &mut Game<'_>, n: u32) {
+    for _ in 0..n {
+        game.world.game_time += 1;
+        game.tick_blocks().unwrap();
+    }
+}
+
+fn comparator_output(game: &Game<'_>) -> i32 {
+    game.block_ticks
+        .comparator_outputs
+        .get(&COMPARATOR)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn settle_comparator(game: &mut Game<'_>) {
+    game.settings.simulation_distance = 4;
+    game.settings.render_distance = 8;
+    game.player = Some(
+        horizon_client::motion::PlayerMotion::new(
+            game.motion,
+            horizon_core::geometry::Vec3::new(0.5, 64.0, 2.5),
+        )
+        .unwrap(),
+    );
+    game.update_chunk_tickets();
+    assert!(game.run_command("fill 0 63 0 15 63 15 stone"));
+    assert!(game.run_command("setblock 3 64 2 minecraft:comparator[facing=west]"));
+    game.with_level(|b, level, ticks| b.scheduled_block_tick(level, ticks, COMPARATOR));
+    level_ticks(game, 4);
+    assert!(!comparator_pending(game), "the comparator settled");
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_committed_capability_write_delivers_the_comparator_beside_the_pot() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        settle_comparator(game);
+        assert_eq!(comparator_output(game), 0, "an empty pot");
+        let level = game.level("minecraft:overworld").unwrap();
+        let items = level.capability(game, &mod_api::ITEMS, POS, None).unwrap();
+        let wheat = wheat(1);
+        run_transaction(game, |game, tx| {
+            assert_eq!(items.insert(game, tx, 0, &wheat, 40), 40);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(
+            comparator_pending(game),
+            "a committed insert schedules the comparator"
+        );
+        level_ticks(game, 4);
+        // Vanilla lerpDiscrete(40/64, 0, 15) = floor(8.75) + 1 = 9.
+        assert_eq!(comparator_output(game), 9, "insert delivered");
+        assert!(!comparator_pending(game));
+        run_transaction(game, |game, tx| {
+            assert_eq!(items.extract(game, tx, 0, &wheat, 15), 15);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(
+            comparator_pending(game),
+            "a committed extract schedules the comparator"
+        );
+        level_ticks(game, 4);
+        // Vanilla lerpDiscrete(25/64, 0, 15) = floor(5.46875) + 1 = 6.
+        assert_eq!(comparator_output(game), 6, "extract delivered");
+        let held = comparator_output(game);
+        let aborted: std::result::Result<(), ()> = run_transaction(game, |game, tx| {
+            assert_eq!(items.insert(game, tx, 0, &wheat, 5), 5);
+            Err(())
+        });
+        assert!(aborted.is_err());
+        assert!(
+            !comparator_pending(game),
+            "an aborted write schedules no comparator tick"
+        );
+        assert_eq!(comparator_output(game), held);
+        level_ticks(game, 4);
+        assert_eq!(
+            comparator_output(game),
+            held,
+            "abort left the comparator output unchanged"
+        );
+        assert!(!comparator_pending(game));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_partly_filled_pot_refuses_a_mismatched_capability_insert() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        assert!(
+            game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:10}}")
+        );
+        let before = spill::saved_entity(&game.world, POS).unwrap();
+        let level = game.level("minecraft:overworld").unwrap();
+        let items = level.capability(game, &mod_api::ITEMS, POS, None).unwrap();
+        let storage = level
+            .capability(game, &mod_api::STORAGE, POS, None)
+            .unwrap();
+        let carrot = carrot(1);
+        run_transaction(game, |game, tx| {
+            assert_eq!(items.insert(game, tx, 0, &carrot, 8), 0);
+            assert_eq!(storage.insert(game, tx, &carrot, 8), 0);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(spill::saved_entity(&game.world, POS).unwrap(), before);
+        assert_eq!(saved_item(game, POS).map(|s| s.count), Some(10));
+        assert!(game.dropped.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn provenance_and_quarantine_roll_back_with_the_pot_tag() {
+    use horizon_core::provenance::{Actor, Loaded, Location, MintSource, Minted, Query, StackId};
+
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        crate::game::native_item_places::tests::open_to_lan(game);
+        let dir = tempfile::tempdir().unwrap();
+        let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+            "[antidupe]\nenabled=true\nmode='quarantine'\nlog=''",
+            dir.path(),
+        ) else {
+            panic!("expected quarantine ledger");
+        };
+
+        let mut tracked = ItemStack::new("minecraft:wheat", 7);
+        tracked.stack_id = StackId::from_raw(sink.reserve(1).start);
+        sink.minted(&Minted {
+            tick: 0,
+            id: tracked.stack_id,
+            item: tracked.item.clone(),
+            count: tracked.count,
+            actor: Actor::Server,
+            source: MintSource::Command,
+            at: Location::Block {
+                dim: 0,
+                pos: POS,
+                slot: 0,
+            },
+        });
+        let mut held = ItemStack::new("minecraft:wheat", 10);
+        held.stack_id = StackId::from_raw(sink.reserve(1).start);
+        sink.minted(&Minted {
+            tick: 0,
+            id: held.stack_id,
+            item: held.item.clone(),
+            count: held.count,
+            actor: Actor::Server,
+            source: MintSource::Command,
+            at: Location::Block {
+                dim: 0,
+                pos: POS,
+                slot: 0,
+            },
+        });
+        assert!(
+            sink.query_as(0, &Query::Quarantine(held.stack_id), 1, Actor::Server)
+                .lines[0]
+                .ends_with("held.")
+        );
+        {
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.set_provenance(Some(sink));
+        }
+
+        let mut tag = game.pot_data(POS).unwrap();
+        game.pot_store((POS[0], POS[1], POS[2]), &mut tag, Some(tracked.clone()));
+        let before = spill::saved_entity(&game.world, POS).unwrap();
+        let before_item = game.pot_item_for_transfer(&before).unwrap();
+        assert!(before_item.stack_id.same_id(tracked.stack_id));
+        assert_eq!(before_item.count, 7);
+
+        let level = game.level("minecraft:overworld").unwrap();
+        let items = level.capability(game, &mod_api::ITEMS, POS, None).unwrap();
+        let wheat = wheat(1);
+        let aborted: std::result::Result<(), ()> = run_transaction(game, |game, tx| {
+            assert_eq!(items.insert(game, tx, 0, &wheat, 5), 5);
+            Err(())
+        });
+        assert!(aborted.is_err());
+        let restored = spill::saved_entity(&game.world, POS).unwrap();
+        assert_eq!(restored, before);
+        let restored_item = game.pot_item_for_transfer(&restored).unwrap();
+        assert!(restored_item.stack_id.same_id(tracked.stack_id));
+        assert_eq!(restored_item.count, 7);
+
+        let mut tag = game.pot_data(POS).unwrap();
+        game.pot_store((POS[0], POS[1], POS[2]), &mut tag, Some(held.clone()));
+        let held_before = spill::saved_entity(&game.world, POS).unwrap();
+        run_transaction(game, |game, tx| {
+            assert_eq!(
+                items.insert(game, tx, 0, &wheat, 4),
+                0,
+                "quarantine holds the pot stack, so insert accepts nothing"
+            );
+            assert_eq!(
+                items.extract(game, tx, 0, &wheat, 4),
+                0,
+                "quarantine holds the pot stack, so extract takes nothing"
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(spill::saved_entity(&game.world, POS).unwrap(), held_before);
+        let held_item = game
+            .pot_item_for_transfer(&spill::saved_entity(&game.world, POS).unwrap())
+            .unwrap();
+        assert!(held_item.stack_id.same_id(held.stack_id));
+        assert_eq!(held_item.count, 10);
+        assert!(game.dropped.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn abort_does_not_restore_a_replaced_pots_saved_tag() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        assert!(
+            game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:7}}")
+        );
+        let wheat_tag = spill::saved_entity(&game.world, POS).unwrap();
+        let carrot_item = ItemStack::new("minecraft:carrot", 3);
+        let carrot_tag = Tag::compound([
+            ("id", Tag::String("minecraft:decorated_pot".into())),
+            ("x", Tag::Int(POS[0])),
+            ("y", Tag::Int(POS[1])),
+            ("z", Tag::Int(POS[2])),
+            ("item", save::item_to_nbt(&carrot_item)),
+        ]);
+        let level = game.level("minecraft:overworld").unwrap();
+        let items = level.capability(game, &mod_api::ITEMS, POS, None).unwrap();
+        let wheat = wheat(1);
+        let aborted: std::result::Result<(), ()> = run_transaction(game, |game, tx| {
+            assert_eq!(items.insert(game, tx, 0, &wheat, 5), 5);
+            let stone = <dyn Host>::block_state_id(game, "minecraft:stone").unwrap();
+            let pot = <dyn Host>::block_state_id(game, "minecraft:decorated_pot").unwrap();
+            assert!(
+                level
+                    .set_block(game, POS, stone, mod_api::BlockUpdateFlags::NONE)
+                    .unwrap(),
+                "the unjournaled stone write lands"
+            );
+            assert!(
+                level
+                    .set_block(game, POS, pot, mod_api::BlockUpdateFlags::NONE)
+                    .unwrap(),
+                "the replacement pot lands"
+            );
+            spill::put_saved_entity(&mut game.world, POS, carrot_tag.clone());
+            Err(())
+        });
+        assert!(aborted.is_err());
+        let state = game.world.block(POS[0], POS[1], POS[2]);
+        assert_eq!(
+            &*game.res.facts().get(state).name,
+            "minecraft:decorated_pot",
+            "the replacement pot stands"
+        );
+        let after = spill::saved_entity(&game.world, POS).unwrap();
+        assert_eq!(after, carrot_tag, "the replacement pot keeps its own tag");
+        assert_ne!(after, wheat_tag, "the original wheat tag is not restored");
+        let kept = saved_item(game, POS).expect("the replacement pot keeps its carrot");
+        assert_eq!(&*kept.item, "minecraft:carrot");
+        assert_eq!(kept.count, 3);
     });
 }

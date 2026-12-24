@@ -408,6 +408,7 @@ impl Game<'_> {
             });
         }
         let fits = self.containers().fits(&view, slot, &stack);
+        let mut accepted = 0;
         if fits > 0 {
             let some = ItemStack {
                 count: fits,
@@ -415,12 +416,15 @@ impl Game<'_> {
             };
             self.journal_view_slot(&view, slot);
             // A jukebox's disc starts at the root commit (`JukeboxBlockEntity.setTheItem`).
-            if self.move_in_item(None, &view, some, slot).1 {
+            let (remainder, moved) = self.move_in_item(None, &view, some, slot);
+            let remainder_count = remainder.as_ref().map(|left| left.count).unwrap_or(0);
+            accepted = fits.saturating_sub(remainder_count);
+            if moved {
                 self.view_told(&view);
             }
         }
-        (fits < stack.count).then(|| ItemStack {
-            count: stack.count - fits,
+        (accepted < stack.count).then(|| ItemStack {
+            count: stack.count - accepted,
             ..stack
         })
     }
@@ -533,8 +537,13 @@ impl Game<'_> {
                     count: fits,
                     ..resource.clone()
                 };
-                if self.move_in_item(None, &view, some, slot).1 {
-                    left -= u64::from(fits);
+                let (remainder, moved) = self.move_in_item(None, &view, some, slot);
+                let remainder_count = remainder.as_ref().map(|left| left.count).unwrap_or(0);
+                let accepted = fits.saturating_sub(remainder_count);
+                if accepted > 0 {
+                    left -= u64::from(accepted);
+                }
+                if moved {
                     told = true;
                 }
             }
