@@ -1363,8 +1363,11 @@ impl Game<'_> {
         if let Some(loot) = &loot {
             self.sync_loot_enchantment_answers(loot);
         }
-        if !mod_api::__private::mods().is_empty()
-            && let Some(loot) = &loot
+        // The items roll block drops with their own copy of the modifiers, so they need the
+        // bound conditions without a code mod too.
+        if let Some(loot) = &loot
+            && (!mod_api::__private::mods().is_empty()
+                || !loot.global_loot_modifiers().entries().is_empty())
         {
             let mut items = self.items().clone();
             items.set_loot_tables(loot.tables().clone());
