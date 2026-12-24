@@ -267,12 +267,21 @@ enum LinkStep {
 }
 
 impl LinkStep {
-    fn apply(self, from_speed: f32) -> f32 {
-        match self {
+    /// The partner's speed, or `None` when a turning node would leave it
+    /// infinite or too slow for a normal float.
+    fn apply(self, from_speed: f32) -> Option<f32> {
+        let speed = match self {
             Self::Multiply(ratio) => from_speed * ratio,
             Self::Divide(ratio) => from_speed / ratio,
-        }
+        };
+        (speed.is_normal() || from_speed == 0.0).then_some(speed)
     }
+}
+
+/// [`disagrees`] for a stated link, whose ratio can make both speeds tiny:
+/// the tolerance is relative only, so opposite tiny speeds still conflict.
+fn link_disagrees(a: f32, b: f32) -> bool {
+    (a - b).abs() > 1e-4 * a.abs().max(b.abs())
 }
 
 /// The resolved state of one connected network, as read at one block.
@@ -330,7 +339,7 @@ pub fn advance_angle(angle_degrees: f32, signed_speed_rpm: f32, partial_ticks: f
 /// stale speed: breaking a shaft splits the network on the next read,
 /// and placing one reconnects it.
 // no wire: a mod-side graph held in Part state; it is resolved where it is held, never sent.
-// exhaustive: its nodes and links are private; mods build it with KineticGraph::new, insert and link
+// exhaustive: its nodes and links are private; mods build it with KineticGraph::new and its insert and link methods
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KineticGraph {
     nodes: BTreeMap<[i32; 3], KineticNode>,
@@ -381,13 +390,8 @@ impl KineticGraph {
     /// that named the node are dropped with it.
     pub fn remove(&mut self, pos: [i32; 3]) -> Option<KineticNode> {
         if let Some(partners) = self.links.remove(&pos) {
-            for partner in partners.keys() {
-                if let Some(map) = self.links.get_mut(partner) {
-                    map.remove(&pos);
-                    if map.is_empty() {
-                        self.links.remove(partner);
-                    }
-                }
+            for partner in partners.into_keys() {
+                self.unlink_from(partner, pos);
             }
         }
         self.nodes.remove(&pos)
@@ -403,7 +407,9 @@ impl KineticGraph {
     /// `ratio`: the node at `to` turns at the `from` node's speed times
     /// `ratio`. A belt or chain drive between distant blocks is stated
     /// this way; the solver treats the link like an adjacency edge for
-    /// speed, stress and conflicts. `ratio` must be nonzero and finite.
+    /// speed, stress and conflicts. `ratio` must be nonzero and finite;
+    /// one that takes a speed out of a float's normal range stalls the
+    /// network as conflicted, as an overflowing cog mesh does.
     /// A missing endpoint, a self-link, or a second link between the
     /// same pair (in either order) is refused and the graph is unchanged.
     pub fn link(
@@ -437,6 +443,27 @@ impl KineticGraph {
             .or_default()
             .insert(from, LinkStep::Divide(ratio));
         Ok(())
+    }
+
+    /// Drops the link between `a` and `b`, given in either order: the belt
+    /// or chain came off while both blocks stay. Returns whether the pair
+    /// had a link; adjacency is unaffected.
+    pub fn unlink(&mut self, a: [i32; 3], b: [i32; 3]) -> bool {
+        let linked = self.unlink_from(a, b);
+        self.unlink_from(b, a);
+        linked
+    }
+
+    /// Drops `from`'s half of its link to `to`.
+    fn unlink_from(&mut self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let Some(partners) = self.links.get_mut(&from) else {
+            return false;
+        };
+        let linked = partners.remove(&to).is_some();
+        if partners.is_empty() {
+            self.links.remove(&from);
+        }
+        linked
     }
 
     /// Adjacency neighbours and stated link partners of the node at `pos`.
@@ -516,14 +543,20 @@ impl KineticGraph {
             for (next, link) in self.transmission_edges(at) {
                 let candidate = match link {
                     Some(step) => step.apply(from_speed),
-                    None => transmitted(from, from_speed, &self.nodes[&next]),
+                    None => Some(transmitted(from, from_speed, &self.nodes[&next]))
+                        .filter(|speed| speed.is_finite()),
                 };
-                if !candidate.is_finite() {
+                let Some(candidate) = candidate else {
                     // An unrepresentable speed (a factor ratio that overflows)
                     // stalls the network rather than propagating infinity.
                     conflicted = true;
                     continue;
-                }
+                };
+                let disagrees = if link.is_some() {
+                    link_disagrees
+                } else {
+                    disagrees
+                };
                 match assigned.get(&next) {
                     None => {
                         assigned.insert(next, candidate);
@@ -1074,5 +1107,46 @@ mod tests {
         assert_eq!(info.node_count, 4);
         assert!(info.conflicted);
         assert_eq!(info.signed_speed_rpm, 0.0);
+    }
+
+    #[test]
+    fn unlinking_in_either_order_leaves_both_pulleys_unconnected() {
+        let mut graph = distant_pulleys();
+        let unlinked = graph.clone();
+        assert!(!graph.unlink([0, 0, 0], [6, 0, 0]));
+        for (a, b) in [([0, 0, 0], [6, 0, 0]), ([6, 0, 0], [0, 0, 0])] {
+            graph.link([0, 0, 0], [6, 0, 0], 1.0).expect("the belt");
+            assert_eq!(graph.speed_at([6, 0, 0]), 64.0);
+            assert!(graph.unlink(a, b));
+            assert_eq!(graph, unlinked);
+            assert_eq!(graph.speed_at([6, 0, 0]), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_link_ratio_out_of_float_range_stalls_the_network() {
+        for ratio in [f32::MIN_POSITIVE / 128.0, f32::MAX] {
+            let mut graph = distant_pulleys();
+            graph
+                .link([0, 0, 0], [6, 0, 0], ratio)
+                .expect("the ratio itself is finite and nonzero");
+            for pos in [[0, 0, 0], [6, 0, 0]] {
+                let info = graph.resolve_at(pos).expect("a pulley");
+                assert!(info.conflicted, "{ratio:e} at {pos:?}");
+                assert_eq!(info.signed_speed_rpm, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_tiny_link_speeds_still_conflict() {
+        let mut graph = distant_pulleys();
+        graph.insert([0, 6, 0], KineticNode::shaft(Direction::East));
+        let slow = 2.0f32.powi(-24);
+        graph.link([0, 0, 0], [6, 0, 0], slow).expect("first belt");
+        graph.link([0, 0, 0], [0, 6, 0], slow).expect("second belt");
+        assert!(!graph.resolve_at([0, 0, 0]).expect("source").conflicted);
+        graph.link([6, 0, 0], [0, 6, 0], -1.0).expect("third belt");
+        assert!(graph.resolve_at([0, 0, 0]).expect("source").conflicted);
     }
 }
