@@ -199,7 +199,7 @@ fn narrow_results_stagger_their_chances() {
         note: String::new(),
         action: Some(true),
     };
-    assert_eq!(shown.result_step(100.0), (SLOT, 2.0));
+    assert_eq!(shown.result_step(100.0, 50.0), (SLOT, 2.0));
     let slots = shown.slot_layout(100.0);
     assert_eq!(
         slots.slot_pos(2).unwrap().0 - slots.slot_pos(1).unwrap().0,
@@ -207,7 +207,7 @@ fn narrow_results_stagger_their_chances() {
     );
     assert!(slots.action.1 >= slots.slot_pos(3).unwrap().1 + SLOT + 2.0 * CHANCE_TEXT);
     assert!(slots.block_height >= slots.slot_pos(3).unwrap().1 + SLOT + 2.0 * CHANCE_TEXT);
-    assert_eq!(shown.result_step(200.0), (CHANCE_STEP, 1.0));
+    assert_eq!(shown.result_step(200.0, 50.0), (CHANCE_STEP, 1.0));
 }
 
 #[test]
@@ -445,6 +445,7 @@ fn hover_indexing_and_tall_recipe_slicing() {
         title: "Test".into(),
         tabs: Vec::new(),
         tab: 0,
+        tab_anchor: 0,
         recipes: vec![shown],
         page: 0,
         since: Instant::now(),
@@ -523,10 +524,12 @@ fn hover_indexing_and_tall_recipe_slicing() {
     let slices = pages.cached(&tight);
     for i in 0..3 {
         let y = wells.extra_input_pos(i).1;
-        assert!(slices
-            .slices
-            .iter()
-            .any(|slice| { slice.offset <= y && y + SLOT + FLUID_TEXT <= slice.offset + 30.0 }));
+        assert!(
+            slices
+                .slices
+                .iter()
+                .any(|slice| { slice.offset <= y && y + SLOT + FLUID_TEXT <= slice.offset + 30.0 })
+        );
     }
     drop(slices);
 
@@ -591,6 +594,7 @@ fn a_nine_by_nine_grid_fits_and_hits_its_cells() {
         title: "Grid".into(),
         tabs: Vec::new(),
         tab: 0,
+        tab_anchor: 0,
         recipes: vec![Shown {
             layout: BrowserLayout::Grid,
             width: 9,
@@ -692,13 +696,14 @@ fn twenty_tabs_wrap_and_recipes_start_below_them() {
         title: "Tabs".into(),
         tabs: vec![(stack, None); 20],
         tab: 0,
+        tab_anchor: 0,
         recipes: vec![shown_results(1, None, None)],
         page: 0,
         since: Instant::now(),
         cache: RefCell::new(None),
     };
     let layout = test_layout(9, 400.0);
-    let places = tab_places(&pages, &layout);
+    let places = tab_page(&pages, &layout).places;
     assert_eq!(places.len(), 20);
     let per_row = ((layout.width() / TAB).floor() as usize).max(1);
     assert!(per_row < 20, "nine columns must wrap twenty tabs");
@@ -706,6 +711,25 @@ fn twenty_tabs_wrap_and_recipes_start_below_them() {
     assert!(places[per_row].1 > places[0].1);
     let last = places.last().unwrap();
     assert_eq!(recipes_top(&pages, &layout), last.1 + TAB + 3.0);
+
+    let mut pages = pages;
+    pages.tabs.resize(64, (dummy_stack(), None));
+    pages.recipes[0].slots[1].push((dummy_stack(), ItemStack::new("minecraft:stone", 1)));
+    let layout = test_layout(5, 214.0);
+    for _ in 0..64 {
+        let view = tab_page(&pages, &layout);
+        if view.first + view.places.len() == 64 {
+            break;
+        }
+        pages.tab_anchor = view.next.unwrap().1;
+    }
+    let view = tab_page(&pages, &layout);
+    assert_eq!(view.first + view.places.len(), 64);
+    assert_eq!(view.next.unwrap().1, 0);
+    assert!(matches!(
+        pages.hover_at(&layout, (59.0, view.bottom + 9.0)),
+        Some(RecipeHover::Slot { slot: 1, .. })
+    ));
 }
 
 /// Results past the panel width wrap onto a second row under the first result,
@@ -719,20 +743,13 @@ fn results_wrap_under_the_first_result_and_grow_the_block() {
     let room = 90.0;
     let slots = shown.slot_layout(room);
     let first = slots.slot_pos(1).unwrap();
-    let mut wrapped = None;
-    for j in 1..8 {
-        let pos = slots.slot_pos(1 + j).unwrap();
-        assert_eq!(slots.slot_pos(1 + j), Some(pos));
-        if pos.1 > first.1 {
-            wrapped = Some(j);
-            break;
-        }
-        assert!(pos.0 > first.0);
+    assert_eq!(first, (50.0, 0.0));
+    for j in 0..8 {
+        assert_eq!(
+            slots.slot_pos(1 + j),
+            Some((50.0 + (j % 2) as f32 * 18.0, (j / 2) as f32 * 18.0))
+        );
     }
-    let wrap_at = wrapped.expect("eight results wrap on a 90 px panel");
-    let second = slots.slot_pos(1 + wrap_at).unwrap();
-    assert_eq!(second.0, first.0);
-    assert!(second.1 >= first.1 + SLOT);
     let last = slots.slot_pos(8).unwrap();
     assert!(slots.block_height >= last.1 + SLOT);
     let wells = shown.well_layout(room);
