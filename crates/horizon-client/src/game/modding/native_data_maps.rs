@@ -693,12 +693,15 @@ impl DataMaps {
             .collect()
     }
 
-    /// Drop the transformables entries that cannot load or cannot sync (a
-    /// tag key, a missing source or target, an unknown tool, a conditional
-    /// provider, a nested null), logging and returning one entry-naming
-    /// error per dropped entry. Valid entries stay as written, so one bad
+    /// Drop the transformables tools that cannot load (a tag key, a
+    /// missing source or target, an unknown tool, a conditional
+    /// provider), logging and returning one entry-naming error per
+    /// dropped tool. A merged entry keeps its valid tools, so a later
+    /// pack's broken hoe cannot drop an earlier pack's axe, and one bad
     /// entry cannot block the synced snapshot, world open or `/reload`.
-    /// `known` is whether a block id is in the registry.
+    /// An entry whose surviving value still cannot sync (a nested null
+    /// or oversized number) drops whole. `known` is whether a block id
+    /// is in the registry.
     pub(crate) fn retain_valid_transformables(
         &mut self,
         known: impl Fn(&str) -> bool,
@@ -712,21 +715,25 @@ impl DataMaps {
             return errors;
         };
         entries.retain(|key, value| {
-            let error = horizon_world::level::BlockMaps::transformable_error(key, value, &known)
-                .or_else(|| {
-                    to_tag(value).err().map(|_| {
-                        format!(
-                            "neoforge:transformables {key}: value cannot sync (nested null or oversized number)"
-                        )
-                    })
-                });
-            match error {
-                Some(error) => {
+            let (survives, refused) =
+                horizon_world::level::BlockMaps::prune_invalid_transformable(key, value, &known);
+            for error in refused {
+                log::error!("Horizon: {error}");
+                errors.push(error);
+            }
+            if !survives {
+                return false;
+            }
+            match to_tag(value) {
+                Ok(_) => true,
+                Err(_) => {
+                    let error = format!(
+                        "neoforge:transformables {key}: value cannot sync (nested null or oversized number)"
+                    );
                     log::error!("Horizon: {error}");
                     errors.push(error);
                     false
                 }
-                None => true,
             }
         });
         errors

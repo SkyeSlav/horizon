@@ -188,8 +188,9 @@ impl BlockMaps {
     pub fn transform_errors(&self) -> &[String] {
         &self.transform_errors
     }
-    /// The load error `decode_transformable` would record for this entry, or
-    /// `None` when the entry is valid. Does not mutate any maps.
+    /// The first load error `decode_transformable` would record for this
+    /// entry, or `None` when every tool in it is valid. Does not mutate
+    /// any maps.
     pub fn transformable_error(
         key: &str,
         value: &Value,
@@ -197,7 +198,63 @@ impl BlockMaps {
     ) -> Option<String> {
         Self::default()
             .decode_transformable(key, value, &known)
-            .err()
+            .into_iter()
+            .next()
+    }
+
+    /// Validate one merged entry tool by tool, removing the tools that
+    /// cannot load from a `{transformers: {...}}` value in place. Returns
+    /// whether any tool survives, with one entry-naming error per refused
+    /// tool: a later pack's broken hoe must not drop an earlier pack's
+    /// valid axe for the same block from the synced snapshot.
+    pub fn prune_invalid_transformable(
+        key: &str,
+        value: &mut Value,
+        known: impl Fn(&str) -> bool,
+    ) -> (bool, Vec<String>) {
+        if tag_shaped(key) {
+            return (
+                false,
+                vec![format!(
+                    "neoforge:transformables {key}: tags cannot hold a Transformable"
+                )],
+            );
+        }
+        let source = full(key);
+        if !known(&source) {
+            return (
+                false,
+                vec![format!(
+                    "neoforge:transformables {key}: source block is missing"
+                )],
+            );
+        }
+        let pairs = match transform_pairs(value, &source) {
+            Ok(pairs) if !pairs.is_empty() => pairs,
+            Ok(_) => {
+                return (
+                    false,
+                    vec![format!(
+                        "neoforge:transformables {key}: not a Transformable"
+                    )],
+                );
+            }
+            Err(why) => {
+                return (false, vec![format!("neoforge:transformables {key}: {why}")]);
+            }
+        };
+        let mut errors = Vec::new();
+        let mut valid_tools = Vec::new();
+        for (tool, target) in pairs {
+            match validate_transform_pair(key, &tool, target, &known) {
+                Ok(_) => valid_tools.push(tool),
+                Err(why) => errors.push(why),
+            }
+        }
+        if let Some(map) = value.get_mut("transformers").and_then(Value::as_object_mut) {
+            map.retain(|tool, _| valid_tools.contains(tool));
+        }
+        (!valid_tools.is_empty(), errors)
     }
 
     /// These maps with `neoforge:transformables` (and its refused-entry
@@ -219,65 +276,59 @@ impl BlockMaps {
         known: &impl Fn(&str) -> bool,
     ) {
         for (key, value) in transformables {
-            if let Err(why) = self.decode_transformable(key, value, known) {
+            for why in self.decode_transformable(key, value, known) {
                 log::error!("Horizon: {why}");
                 self.transform_errors.push(why);
             }
         }
     }
+    /// Decode one entry tool by tool: valid tools load, refused tools
+    /// return one error each, so a merged entry keeps its valid tools.
     fn decode_transformable(
         &mut self,
         key: &str,
         value: &Value,
         known: &impl Fn(&str) -> bool,
-    ) -> Result<(), String> {
+    ) -> Vec<String> {
         if tag_shaped(key) {
-            return Err(format!(
+            return vec![format!(
                 "neoforge:transformables {key}: tags cannot hold a Transformable"
-            ));
+            )];
         }
         let source = full(key);
         if !known(&source) {
-            return Err(format!(
+            return vec![format!(
                 "neoforge:transformables {key}: source block is missing"
-            ));
+            )];
         }
-        let pairs = transform_pairs(value, &source)
-            .map_err(|why| format!("neoforge:transformables {key}: {why}"))?;
-        if pairs.is_empty() {
-            return Err(format!(
-                "neoforge:transformables {key}: not a Transformable"
-            ));
-        }
+        let pairs = match transform_pairs(value, &source) {
+            Ok(pairs) if !pairs.is_empty() => pairs,
+            Ok(_) => {
+                return vec![format!(
+                    "neoforge:transformables {key}: not a Transformable"
+                )];
+            }
+            Err(why) => return vec![format!("neoforge:transformables {key}: {why}")],
+        };
+        let mut errors = Vec::new();
         let mut decoded = Vec::new();
         for (tool, target) in pairs {
-            if tag_shaped(&tool) || tag_shaped(&target) {
-                return Err(format!(
-                    "neoforge:transformables {key}: tags cannot hold a Transformable"
-                ));
-            }
-            let Some(transformer) = transformer_of(&tool) else {
-                return Err(format!(
-                    "neoforge:transformables {key}: tool {tool} is not an axe, hoe or shovel"
-                ));
-            };
-            let target = full(&target);
-            if !known(&target) {
-                return Err(format!(
-                    "neoforge:transformables {key}: target block {target} is missing"
-                ));
-            }
-            decoded.push((transformer.to_owned(), target));
-        }
-        let slot = self.transformables.entry(source).or_default();
-        for (transformer, target) in decoded {
-            if let Some(existing) = slot.iter_mut().find(|(held, _)| *held == transformer) {
-                existing.1 = target;
-            } else {
-                slot.push((transformer, target));
+            match validate_transform_pair(key, &tool, target, known) {
+                Ok(pair) => decoded.push(pair),
+                Err(why) => errors.push(why),
             }
         }
-        Ok(())
+        if !decoded.is_empty() {
+            let slot = self.transformables.entry(source).or_default();
+            for (transformer, target) in decoded {
+                if let Some(existing) = slot.iter_mut().find(|(held, _)| *held == transformer) {
+                    existing.1 = target;
+                } else {
+                    slot.push((transformer, target));
+                }
+            }
+        }
+        errors
     }
 }
 
@@ -300,23 +351,55 @@ fn transformer_of(item: &str) -> Option<&'static str> {
     }
 }
 
+/// One `(tool, target)` pair validated: the base transformer and the
+/// full target id, or the entry-naming refusal for this tool alone.
+fn validate_transform_pair(
+    key: &str,
+    tool: &str,
+    target: Result<String, String>,
+    known: &impl Fn(&str) -> bool,
+) -> Result<(String, String), String> {
+    let target = target.map_err(|why| format!("neoforge:transformables {key}: {why}"))?;
+    if tag_shaped(tool) || tag_shaped(&target) {
+        return Err(format!(
+            "neoforge:transformables {key}: tags cannot hold a Transformable"
+        ));
+    }
+    let Some(transformer) = transformer_of(tool) else {
+        return Err(format!(
+            "neoforge:transformables {key}: tool {tool} is not an axe, hoe or shovel"
+        ));
+    };
+    let target = full(&target);
+    if !known(&target) {
+        return Err(format!(
+            "neoforge:transformables {key}: target block {target} is missing"
+        ));
+    }
+    Ok((transformer.to_owned(), target))
+}
+
 /// `(tool, target)` pairs from a Transformable value: the issue's
 /// `{block, item}`, NeoForge's `{transformer, transform_data}`, or
-/// `{transformers: {id: transform_data}}`.
-fn transform_pairs(value: &Value, source: &str) -> Result<Vec<(String, String)>, String> {
+/// `{transformers: {id: transform_data}}`. A target that cannot be read
+/// refuses its own tool only, never the merged entry's other tools.
+fn transform_pairs(
+    value: &Value,
+    source: &str,
+) -> Result<Vec<(String, Result<String, String>)>, String> {
     if let (Some(block), Some(item)) = (value["block"].as_str(), value["item"].as_str()) {
-        return Ok(vec![(item.to_owned(), block.to_owned())]);
+        return Ok(vec![(item.to_owned(), Ok(block.to_owned()))]);
     }
     if let (Some(transformer), Some(data)) =
         (value["transformer"].as_str(), value.get("transform_data"))
     {
-        let target = provider_target(&data["block_state_provider"], source)?;
+        let target = provider_target(&data["block_state_provider"], source);
         return Ok(vec![(transformer.to_owned(), target)]);
     }
     if let Some(map) = value["transformers"].as_object() {
         let mut pairs = Vec::new();
         for (transformer, data) in map {
-            let target = provider_target(&data["block_state_provider"], source)?;
+            let target = provider_target(&data["block_state_provider"], source);
             pairs.push((transformer.clone(), target));
         }
         return Ok(pairs);

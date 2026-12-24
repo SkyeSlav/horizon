@@ -3,8 +3,8 @@
 //! merged from the world's data packs and mods' files as a mod's own data maps
 //! are, and installed on the world's behaviours for fire spread, weathering,
 //! scraping, waxing and tool transforms.
-use super::native_data_maps::{DataMapType, DataMaps, MapRegistries, WorldRegistries};
 use super::Game;
+use super::native_data_maps::{DataMapType, DataMaps, MapRegistries, WorldRegistries};
 use horizon_world::level::BlockMaps;
 use mod_api::{DataMapEntryKey, DataMapSync};
 use serde_json::Value;
@@ -660,6 +660,76 @@ mod tests {
             ],
         )]);
         assert!(load_files(&removed, &ids).is_none());
+    }
+
+    #[test]
+    fn a_broken_later_tool_keeps_the_valid_merged_tool() {
+        // An earlier pack's valid axe merges with a later pack's hoe
+        // whose target is missing: the hoe is refused alone, and the axe
+        // survives on the server table and in the synced snapshot.
+        let file = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
+        let files = overlay_files(vec![(
+            "data_maps/neoforge:block/transformables".to_owned(),
+            vec![
+                file(
+                    json!({"values": {"test:example_log": {"block": "test:stripped_example_log", "item": "minecraft:axe"}}}),
+                ),
+                file(
+                    json!({"values": {"test:example_log": {"block": "test:missing_farmland", "item": "minecraft:hoe"}}}),
+                ),
+            ],
+        )]);
+        let ids = ["test:example_log", "test:stripped_example_log"].map(String::from);
+        let block_maps = load_files(&files, &ids).unwrap();
+        assert_eq!(
+            block_maps.transformed("test:example_log", "minecraft:axe"),
+            Some("test:stripped_example_log")
+        );
+        assert_eq!(
+            block_maps.transformed("test:example_log", "minecraft:hoe"),
+            None
+        );
+        assert!(
+            block_maps
+                .transform_errors()
+                .iter()
+                .any(|e| e.contains("test:missing_farmland")),
+            "{:?}",
+            block_maps.transform_errors()
+        );
+        let overlay = horizon_world::loot::PackOverlay {
+            files: &files,
+            ..horizon_world::loot::PackOverlay::NONE
+        };
+        let items = horizon_client::items::Items::empty();
+        let registries = WorldRegistries::new(
+            [("minecraft:block", ids.as_slice())],
+            None,
+            &items,
+            std::path::Path::new(""),
+            &overlay,
+        );
+        let types = [transformables_type()];
+        let mut server = DataMaps::load(&types, &overlay, &registries);
+        let known = |block: &str| ids.iter().any(|id| id == block);
+        let errors = server.retain_valid_transformables(known);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("test:missing_farmland"), "{errors:?}");
+        let server_maps = maps_from_loaded(&server, |_| 0, known).unwrap();
+        let server = server.prepare_sync().expect("sync");
+        let snapshot = server.sync_snapshot().unwrap().expect("published");
+        let encoded = snapshot.encode().expect("encodes");
+        let client = DataMaps::from_synced(
+            horizon_client::data_maps_net::SyncedDataMaps::decode(&encoded).unwrap(),
+        );
+        let client_maps = maps_from_synced(&client, |_| 0, known).unwrap();
+        for maps in [&server_maps, &client_maps] {
+            assert_eq!(
+                maps.transformed("test:example_log", "minecraft:axe"),
+                Some("test:stripped_example_log")
+            );
+            assert_eq!(maps.transformed("test:example_log", "minecraft:hoe"), None);
+        }
     }
 
     #[test]
