@@ -126,6 +126,7 @@ fn is_input(event: &WindowEvent) -> bool {
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::CursorMoved { .. }
+            | WindowEvent::Touch(_)
             | WindowEvent::Ime(_)
     )
 }
@@ -134,6 +135,10 @@ fn input_release(event: &WindowEvent) -> bool {
     match event {
         WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Released,
         WindowEvent::MouseInput { state, .. } => *state == ElementState::Released,
+        WindowEvent::Touch(touch) => matches!(
+            touch.phase,
+            winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
+        ),
         _ => false,
     }
 }
@@ -203,6 +208,9 @@ fn at_unclaimed(
             state: ElementState::Pressed,
             ..
         } => Unclaimed::Claims,
+        WindowEvent::Touch(touch) if touch.phase == winit::event::TouchPhase::Started => {
+            Unclaimed::Claims
+        }
         WindowEvent::CursorMoved { .. } => Unclaimed::Passes,
         WindowEvent::Focused(_) => Unclaimed::Dropped,
         _ if is_input(event) => Unclaimed::Dropped,
@@ -361,6 +369,39 @@ impl Game<'_> {
                     .released_mappings
                     .extend(self.settings.keys.translate_mouse_all(*button));
             }
+            return;
+        }
+        // Last device wins: a real key or mouse press puts the touch
+        // controls away. Synthetic pad pointer events are not the mouse.
+        if origin == input_trace::InputOrigin::User
+            && !self.pad_synthetic_input()
+            && matches!(
+                &event,
+                WindowEvent::KeyboardInput {
+                    event: winit::event::KeyEvent {
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                    ..
+                } | WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+            )
+        {
+            self.touch_yield();
+        }
+        if let WindowEvent::Touch(touch) = event {
+            if touch.phase == winit::event::TouchPhase::Started {
+                self.touch_seen();
+            }
+            // Play only in this part: menu touch is 9a/11b, so a finger in
+            // a menu marks touch active and otherwise does nothing.
+            if !self.pad_in_menu() {
+                self.play_touch(touch);
+            }
+            self.settle_title_mode();
             return;
         }
         if matches!(

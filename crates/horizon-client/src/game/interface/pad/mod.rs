@@ -457,7 +457,12 @@ impl Game<'_> {
         // A registered input source drives in the pad modules' place: they read no pad and act on
         // nothing, as when controllers are off, so a pad's events can't disagree with what the
         // source answers.
-        if !self.settings.controller.enabled || self.input_source.is_some() {
+        // Touch is not a controller: play touch (part 11a) keeps this path
+        // alive while it is the active input, even with controllers off.
+        if self.input_source.is_some()
+            || (!self.settings.controller.enabled && !self.touch_play_active())
+        {
+            let _ = self.touch_poll_state();
             self.pad_output_off();
             self.pad_cancel_inputs(event_loop);
             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
@@ -479,6 +484,8 @@ impl Game<'_> {
             // go of the run's A held in a menu. A held button lets go as the run starts and is
             // held again after it.
             _ if self.scripted_run() => None,
+            // Controllers off and touch in charge: no pad is read.
+            _ if !self.settings.controller.enabled => None,
             Some(state) => Some(state),
             None => Some(self.pad.read()),
         };
@@ -520,7 +527,15 @@ impl Game<'_> {
         }
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
-        let mut state = hardware.merge(&self.pad.injected);
+        // Last device wins: a pad press or stick move puts touch away.
+        if physical_press
+            || gamepad::radial(hardware.left, self.settings.controller.move_deadzone) != [0.0; 2]
+            || gamepad::radial(hardware.right, self.settings.controller.look_deadzone) != [0.0; 2]
+        {
+            self.touch_yield();
+        }
+        let touch_state = self.touch_poll_state();
+        let mut state = hardware.merge(&self.pad.injected).merge(&touch_state);
         for button in std::mem::take(&mut self.pad.taps) {
             self.pad.injected.set(button, false);
         }
@@ -738,8 +753,9 @@ impl Game<'_> {
             self.pad.actions[button as usize].clear();
             return Ok(());
         }
-        if down && playing && !self.captured && self.focused {
-            // Like a click into the window: take the pointer.
+        if down && playing && !self.captured && self.focused && !self.touch_play_active() {
+            // Like a click into the window: take the pointer. A finger
+            // takes nothing: there is no pointer to grab.
             self.capture(true);
         }
         if !playing {
@@ -779,7 +795,7 @@ impl Game<'_> {
 
     /// A bound action: a vanilla mapping acts as its default key or mouse
     /// button, like a rebound keyboard key.
-    fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
+    pub(super) fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
         let Some(route) = gamepad::route(action) else {
             log::warn!("Horizon: controller action {action} has no handler");
             return Ok(());
@@ -947,7 +963,7 @@ impl Game<'_> {
 
     fn pad_move_axes(&self) -> Option<[f32; 2]> {
         let settings = &self.settings.controller;
-        if !settings.enabled
+        if (!settings.enabled && !self.touch_play_active())
             || self.pad_in_menu()
             || !self.pad_focused()
             || (self.pad_radial_captures() && self.pad_radial_selects(0))

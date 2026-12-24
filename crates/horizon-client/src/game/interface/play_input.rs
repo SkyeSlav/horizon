@@ -246,7 +246,7 @@ impl Game<'_> {
                 !pad_latch && self.input_holds(["key.sneak", "key.sprint"][slot])
             }
             Source::Pad => self.physical_input_holds(Ok(key)),
-            Source::Agent | Source::Mod => false,
+            Source::Agent | Source::Mod | Source::Touch => false,
         }
     }
     /// Apply a physical key to every mapping bound to it.
@@ -529,7 +529,7 @@ impl Game<'_> {
             _ => return false,
         };
         match source {
-            Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
+            Source::Keyboard | Source::Agent | Source::Mod | Source::Touch => self.input_holds(mapping),
             Source::Pad => self.physical_input_holds(Err(button)),
         }
     }
