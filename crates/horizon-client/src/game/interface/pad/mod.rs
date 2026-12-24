@@ -796,6 +796,18 @@ impl Game<'_> {
     /// A bound action: a vanilla mapping acts as its default key or mouse
     /// button, like a rebound keyboard key.
     pub(super) fn pad_action(&mut self, action: &str, down: bool) -> Result<()> {
+        self.pad_action_from(action, down, Source::Pad)
+    }
+
+    /// `pad_action` for another device firing the same labeled action
+    /// (touch): the hold is recorded under that device's source, so one
+    /// device letting go does not end what the other still holds.
+    pub(super) fn pad_action_from(
+        &mut self,
+        action: &str,
+        down: bool,
+        source: Source,
+    ) -> Result<()> {
         let Some(route) = gamepad::route(action) else {
             log::warn!("Horizon: controller action {action} has no handler");
             return Ok(());
@@ -830,18 +842,17 @@ impl Game<'_> {
                 self.sync_toggle(SNEAK);
                 if !was && self.keys.held(Action::Sneak) {
                     // The pad's latch: a keyboard handoff leaves it.
-                    self.keys.press(KeyCode::ShiftLeft, Source::Pad);
+                    self.keys.press(KeyCode::ShiftLeft, source);
                     self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
                 }
                 self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)
             }
-            Route::Sneak => self.mapped_key(
-                KeyCode::ShiftLeft,
-                down,
-                false,
-                KeyCode::ShiftLeft,
-                Source::Pad,
-            ),
+            Route::Sneak if source == Source::Touch => {
+                self.touch_mapped_key(KeyCode::ShiftLeft, down)
+            }
+            Route::Sneak => {
+                self.mapped_key(KeyCode::ShiftLeft, down, false, KeyCode::ShiftLeft, source)
+            }
             Route::Screenshot => {
                 if down {
                     self.screenshot_action();
@@ -868,30 +879,42 @@ impl Game<'_> {
                 Ok(())
             }
             Route::Held => Ok(()),
+            Route::Mouse(button) if source == Source::Touch => {
+                self.touch_mouse_mapping(button, down, true)
+            }
             Route::Mouse(button) => {
                 let playing = self.title.is_none() && self.screen == Screen::Playing;
                 // What the window path tells mods and the click counters. Pick block isn't one
                 // they count.
                 if playing
                     && matches!(button, MouseButton::Left | MouseButton::Right)
-                    && (down || !self.mouse_mapping_held_elsewhere(button, Source::Pad))
+                    && (down || !self.mouse_mapping_held_elsewhere(button, source))
                 {
                     self.extras_mouse(button, down);
                 }
                 if !down || playing {
-                    self.mouse_mapping(button, down, Source::Pad)?;
+                    self.mouse_mapping(button, down, source)?;
                 }
                 Ok(())
             }
             Route::Key(KeyCode::KeyQ) => {
                 self.pad.drop_stack = false;
-                self.pad.held_drop = down.then(|| {
-                    let delay = self.settings.controller.repeat_delay;
-                    gamepad::HeldDrop::new(Instant::now(), Duration::from_secs_f32(delay))
-                });
-                self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, Source::Pad)
+                // The held-drop repeat is the pad's: it re-presses as
+                // Source::Pad, which a touch release cannot end.
+                if source == Source::Pad {
+                    self.pad.held_drop = down.then(|| {
+                        let delay = self.settings.controller.repeat_delay;
+                        gamepad::HeldDrop::new(Instant::now(), Duration::from_secs_f32(delay))
+                    });
+                }
+                if source == Source::Touch {
+                    self.touch_mapped_key(KeyCode::KeyQ, down)
+                } else {
+                    self.mapped_key(KeyCode::KeyQ, down, false, KeyCode::KeyQ, source)
+                }
             }
-            Route::Key(key) => self.mapped_key(key, down, false, key, Source::Pad),
+            Route::Key(key) if source == Source::Touch => self.touch_mapped_key(key, down),
+            Route::Key(key) => self.mapped_key(key, down, false, key, source),
         }
     }
 

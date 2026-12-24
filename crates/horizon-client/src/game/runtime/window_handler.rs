@@ -393,12 +393,28 @@ impl Game<'_> {
             self.touch_yield();
         }
         if let WindowEvent::Touch(touch) = event {
+            // Touch is input for the idle frame limit, as the inner
+            // handler's timestamp update had it before this branch
+            // returned ahead of it; a scripted run's touch does not lift
+            // the cap.
+            if !self.scripted_run() {
+                self.last_input = Instant::now();
+            }
             if touch.phase == winit::event::TouchPhase::Started {
                 self.touch_seen();
             }
+            // The pack reload's overlay takes no input, as the inner
+            // handler's gate has it: a new finger or a drag behind it
+            // does nothing, while a release still lifts its finger so
+            // nothing stays held. The poll clears held touch under the
+            // overlay the same way.
+            let release = matches!(
+                touch.phase,
+                winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
+            );
             // Play only in this part: menu touch is 9a/11b, so a finger in
             // a menu marks touch active and otherwise does nothing.
-            if !self.pad_in_menu() {
+            if !self.pad_in_menu() && (release || !self.reload_overlay_shown()) {
                 self.play_touch(touch);
             }
             self.settle_title_mode();

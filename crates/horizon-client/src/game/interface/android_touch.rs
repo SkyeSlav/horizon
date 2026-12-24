@@ -1,10 +1,9 @@
 //! Play touch (Android touch input, part 11a): the landed `TouchControls`
-//! state machine wired into play. Fingers become the `PadState` the pad
-//! path already merges, so joystick and D-pad movement, jump, attack, use,
-//! sneak, sprint, inventory and pause (the Pause control holds Start, which
-//! the pad path turns into Escape behaviour) all fire through existing
-//! routes. Camera drags turn through `look_turn`, hotbar taps select a slot,
-//! and custom buttons, the player's from `horizon-touch.json` and mods'
+//! state machine wired into play. The joystick and D-pad axes join the
+//! `PadState` the pad path already merges; the built-in buttons fire
+//! their labeled actions directly, so controller rebindings cannot
+//! rename them, and pause is Escape. Camera drags turn through
+//! `look_turn`, hotbar taps select a slot, and custom buttons, the player's from `horizon-touch.json` and mods'
 //! through the merged feed, drain as key and action tokens.
 //!
 //! Last device wins: a touch press makes touch the active input and the
@@ -18,12 +17,13 @@
 //! gyro aim (12).
 use super::{Game, Screen};
 use horizon_client::actions::Action;
-use horizon_client::gamepad::PadState;
+use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
 use horizon_client_render::touch::{
     TouchControls, camera_delta, hotbar_slot, projectile_crosshair,
 };
-use winit::event::{Touch, TouchPhase};
+use std::collections::HashMap;
+use winit::event::{MouseButton, Touch, TouchPhase};
 use winit::keyboard::KeyCode;
 
 /// The play-touch state: the controls, and whether touch is the device in
@@ -35,6 +35,38 @@ pub(super) struct PlayTouch {
     seen: bool,
     /// Touch was the last device used.
     active: bool,
+    /// The built-in buttons dispatched at the last poll, for their edges.
+    buttons: PadState,
+    /// Touch owners per dispatched action: a built-in button and a custom
+    /// button can hold the same action, and it releases only when the last
+    /// of them lets go.
+    actions: HashMap<String, usize>,
+    /// Touch owners per dispatched key and mouse button, as `actions`:
+    /// every touch press records the same `Source::Touch`, so without
+    /// this one finger's release would remove another's hold.
+    keys: HashMap<KeyCode, usize>,
+    mouse: [usize; 2],
+}
+
+/// The labeled action each built-in touch button fires, whatever the
+/// controller bindings say: a player who moves controller Jump off South
+/// still jumps with the on-screen Jump. Pause has no action; it is Escape.
+const TOUCH_BUTTONS: [(Button, Option<&str>); 7] = [
+    (Button::South, Some("key.jump")),
+    (Button::North, Some("key.inventory")),
+    (Button::Start, None),
+    (Button::LeftStick, Some("key.sprint")),
+    (Button::RightStick, Some("key.sneak")),
+    (Button::LeftTrigger, Some("key.use")),
+    (Button::RightTrigger, Some("key.attack")),
+];
+
+fn touch_button_down(state: &PadState, button: Button) -> bool {
+    match button {
+        Button::LeftTrigger => state.triggers[0] > 0.0,
+        Button::RightTrigger => state.triggers[1] > 0.0,
+        _ => state.held(button),
+    }
 }
 
 impl Game<'_> {
@@ -79,6 +111,12 @@ impl Game<'_> {
 
     /// A touch event while playing (menus are part 9a/11b and do nothing yet).
     pub(super) fn play_touch(&mut self, touch: Touch) {
+        // A finger that landed before another device took over does not
+        // keep steering: its release is the next poll's clear. A fresh
+        // press was marked seen by the window handler before this call.
+        if !self.touch_play_active() {
+            return;
+        }
         let size = self.touch_surface();
         self.touch_refresh(size);
         let point = [
@@ -127,7 +165,14 @@ impl Game<'_> {
             && self.screen == Screen::Playing
             && !self.screen_over_playing()
             && self.player.is_some();
-        if !self.touch_play_active() || !playing || !self.focused || self.input_source.is_some() {
+        if !self.touch_play_active()
+            || !playing
+            || !self.focused
+            || self.input_source.is_some()
+            || self.scripted_run()
+            || self.reload_overlay_shown()
+            || self.loading_overlay_preview_active()
+        {
             self.touch_clear();
             return PadState::default();
         }
@@ -138,18 +183,176 @@ impl Game<'_> {
         // World taps are out of this slice; never let one queue up.
         let _ = self.touch_play.controls.take_tap();
         self.touch_drain();
-        state
+        self.touch_dispatch_buttons(&state);
+        // Only the axes join the pad merge: the buttons already fired
+        // their labeled actions above, so controller rebindings cannot
+        // rename them and a held finger is not a held controller button.
+        PadState {
+            left: state.left,
+            right: state.right,
+            ..PadState::default()
+        }
+    }
+
+    /// Whether a touch button, built-in or custom, holds `action` now.
+    pub(super) fn touch_holds_action(&self, action: &str) -> bool {
+        self.touch_play.actions.contains_key(action)
+    }
+
+    /// One touch owner pressing or letting go of `action`: the action
+    /// itself fires on the first press and the last release, so a
+    /// built-in button and a custom button holding the same action do
+    /// not release each other. Held routes (the creative toolbar
+    /// activators) do nothing in `pad_action_from`; the count here is
+    /// what `input_holds` reads for them.
+    fn touch_action(&mut self, action: &str, down: bool) {
+        let fire = if down {
+            let owners = self
+                .touch_play
+                .actions
+                .entry(action.to_owned())
+                .or_default();
+            *owners += 1;
+            *owners == 1
+        } else {
+            match self.touch_play.actions.get_mut(action) {
+                Some(owners) if *owners > 1 => {
+                    *owners -= 1;
+                    false
+                }
+                Some(_) => {
+                    self.touch_play.actions.remove(action);
+                    true
+                }
+                // A release with no press on record still reaches the
+                // mapping, so nothing can stay held on its account.
+                None => true,
+            }
+        };
+        if fire && let Err(e) = self.pad_action_from(action, down, Source::Touch) {
+            log::warn!("Horizon: touch action {action}: {e}");
+        }
+    }
+
+    /// Whether a touch owner holds this mouse button now.
+    pub(super) fn touch_holds_mouse(&self, button: MouseButton) -> bool {
+        match button {
+            MouseButton::Left => self.touch_play.mouse[0] > 0,
+            MouseButton::Right => self.touch_play.mouse[1] > 0,
+            _ => false,
+        }
+    }
+
+    /// A mapped key from touch, fired on the first owner's press and
+    /// the last owner's release.
+    pub(super) fn touch_mapped_key(
+        &mut self,
+        key: KeyCode,
+        down: bool,
+    ) -> horizon_client::Result<()> {
+        let fire = if down {
+            let owners = self.touch_play.keys.entry(key).or_default();
+            *owners += 1;
+            *owners == 1
+        } else {
+            match self.touch_play.keys.get_mut(&key) {
+                Some(owners) if *owners > 1 => {
+                    *owners -= 1;
+                    false
+                }
+                Some(_) => {
+                    self.touch_play.keys.remove(&key);
+                    true
+                }
+                None => true,
+            }
+        };
+        if fire {
+            self.mapped_key(key, down, false, key, Source::Touch)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A mouse mapping from touch, as `touch_mapped_key`. `extras`
+    /// carries the mod hook and click counters the action route sends;
+    /// a custom key token bound to a mouse button never sent them.
+    pub(super) fn touch_mouse_mapping(
+        &mut self,
+        button: MouseButton,
+        down: bool,
+        extras: bool,
+    ) -> horizon_client::Result<()> {
+        let slot = match button {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            _ => None,
+        };
+        let fire = match slot {
+            Some(slot) if down => {
+                self.touch_play.mouse[slot] += 1;
+                self.touch_play.mouse[slot] == 1
+            }
+            Some(slot) if self.touch_play.mouse[slot] > 1 => {
+                self.touch_play.mouse[slot] -= 1;
+                false
+            }
+            Some(slot) => {
+                self.touch_play.mouse[slot] = 0;
+                true
+            }
+            None => true,
+        };
+        if !fire {
+            return Ok(());
+        }
+        let playing = self.title.is_none() && self.screen == Screen::Playing;
+        if extras
+            && playing
+            && matches!(button, MouseButton::Left | MouseButton::Right)
+            && (down || !self.mouse_mapping_held_elsewhere(button, Source::Touch))
+        {
+            self.extras_mouse(button, down);
+        }
+        if !down || playing || !extras {
+            self.mouse_mapping(button, down, Source::Touch)?;
+        }
+        Ok(())
+    }
+
+    /// The built-in buttons' edges since the last poll, each firing its
+    /// labeled action; Pause is Escape.
+    fn touch_dispatch_buttons(&mut self, state: &PadState) {
+        let previous = self.touch_play.buttons;
+        self.touch_play.buttons = *state;
+        for (button, action) in TOUCH_BUTTONS {
+            let (was, now) = (
+                touch_button_down(&previous, button),
+                touch_button_down(state, button),
+            );
+            if was == now {
+                continue;
+            }
+            match action {
+                Some(action) => self.touch_action(action, now),
+                None if now => {
+                    if let Err(e) = self.pad_back() {
+                        log::warn!("Horizon: touch pause: {e}");
+                    }
+                }
+                None => {}
+            }
+        }
     }
 
     fn touch_clear(&mut self) {
-        if self.touch_play.controls.state() == PadState::default()
-            && self.touch_play.controls.key_events().is_empty()
-        {
-            self.touch_play.controls.clear();
-            return;
-        }
+        // Clear first, then drain exactly once: `clear` queues the held
+        // custom keys' releases, and a shortcut that tested the queue
+        // before clearing left those releases to be discarded by the
+        // next poll, sticking the key.
         self.touch_play.controls.clear();
         self.touch_drain();
+        self.touch_dispatch_buttons(&PadState::default());
     }
 
     /// The live facts the controls draw and hit-test by.
@@ -186,14 +389,12 @@ impl Game<'_> {
     fn touch_drain(&mut self) {
         for (token, down) in self.touch_play.controls.key_events() {
             if let Some(action) = token.strip_prefix("action:") {
-                if let Err(e) = self.pad_action(action, down) {
-                    log::warn!("Horizon: touch action {action}: {e}");
-                }
+                self.touch_action(action, down);
             } else if let Some(key) = horizon_client::keybinds::key_code(&token) {
                 for mapped in self.settings.keys.translate_all(key) {
                     let result = match mapped {
-                        Ok(k) => self.mapped_key(k, down, false, k, Source::Touch),
-                        Err(button) => self.mouse_mapping(button, down, Source::Touch),
+                        Ok(k) => self.touch_mapped_key(k, down),
+                        Err(button) => self.touch_mouse_mapping(button, down, false),
                     };
                     if let Err(e) = result {
                         log::warn!("Horizon: touch key {token}: {e}");
@@ -219,7 +420,9 @@ impl Game<'_> {
             self.open_options(false);
         }
         if debug {
-            let _ = self.key_pressed(KeyCode::F3, KeyCode::F3);
+            // F3 alone has no key_pressed arm; the debug-overlay action
+            // is the route that toggles it.
+            let _ = self.pad_action("key.debug.overlay", true);
         }
         if perspective {
             let _ = self.key_pressed(KeyCode::F5, KeyCode::F5);
@@ -239,6 +442,7 @@ impl Game<'_> {
             || self.screen != Screen::Playing
             || self.screen_over_playing()
             || self.player.is_none()
+            || self.reload_overlay_shown()
         {
             return;
         }
@@ -250,6 +454,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
     use horizon_client_render::touch::{Settings, camera_delta, hotbar_slot};
 
     #[test]
@@ -268,5 +473,28 @@ mod tests {
         assert_eq!(hotbar_slot(854.0, 480.0, [516.0, 470.0]), Some(8));
         assert_eq!(hotbar_slot(854.0, 480.0, [336.0, 470.0]), None);
         assert_eq!(hotbar_slot(854.0, 480.0, [427.0, 457.0]), None);
+    }
+
+    #[test]
+    fn built_in_buttons_fire_their_labeled_actions() {
+        let actions: Vec<_> = TOUCH_BUTTONS.iter().filter_map(|(_, a)| *a).collect();
+        assert_eq!(
+            actions,
+            [
+                "key.jump",
+                "key.inventory",
+                "key.sprint",
+                "key.sneak",
+                "key.use",
+                "key.attack"
+            ]
+        );
+        // Attack and use ride the triggers, not button bits.
+        let mut state = PadState::default();
+        state.triggers[1] = 1.0;
+        assert!(touch_button_down(&state, Button::RightTrigger));
+        assert!(!touch_button_down(&state, Button::LeftTrigger));
+        state.set(Button::South, true);
+        assert!(touch_button_down(&state, Button::South));
     }
 }
