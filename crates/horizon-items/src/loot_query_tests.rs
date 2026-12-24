@@ -440,7 +440,7 @@ fn pool_draws_base_rolls_before_bonus_rolls() {
     let mut saw_order_difference = false;
     for seed in 0..32_i64 {
         let mut rng = LegacyRandom::new(seed);
-        let drops = context.evaluate(&table, &mut rng);
+        let drops = context.evaluate_status(&table, &mut rng).0;
 
         let mut expected = LegacyRandom::new(seed);
         let base = 1 + expected.next_int_bound(10).unwrap();
@@ -477,7 +477,8 @@ fn pool_draws_base_rolls_before_bonus_rolls() {
     };
     assert!(
         neg_ctx
-            .evaluate(&neg_table, &mut LegacyRandom::new(7))
+            .evaluate_status(&neg_table, &mut LegacyRandom::new(7))
+            .0
             .is_empty()
     );
 }
@@ -527,7 +528,7 @@ fn pool_filters_by_effective_weight() {
     );
     for seed in 0..8 {
         let mut rng = LegacyRandom::new(seed);
-        let drops = ctx.evaluate(&t, &mut rng);
+        let drops = ctx.evaluate_status(&t, &mut rng).0;
         assert_eq!(names(&drops), ["minecraft:b", "minecraft:b", "minecraft:b"]);
         assert_eq!(
             rng.next_long(),
@@ -538,12 +539,12 @@ fn pool_filters_by_effective_weight() {
     // Sole A(0,2) at luck 1 drops (effective 2), with no draw.
     let t = table(json!([entry("minecraft:a", 0, 2)]), 1);
     let mut rng = LegacyRandom::new(5);
-    assert_eq!(names(&ctx.evaluate(&t, &mut rng)), ["minecraft:a"]);
+    assert_eq!(names(&ctx.evaluate_status(&t, &mut rng).0), ["minecraft:a"]);
     assert_eq!(rng.next_long(), LegacyRandom::new(5).next_long());
     // Sole A(0,0) drops nothing (effective 0), with no draw.
     let t = table(json!([entry("minecraft:a", 0, 0)]), 1);
     let mut rng = LegacyRandom::new(5);
-    assert!(ctx.evaluate(&t, &mut rng).is_empty());
+    assert!(ctx.evaluate_status(&t, &mut rng).0.is_empty());
     assert_eq!(rng.next_long(), LegacyRandom::new(5).next_long());
     // A(0,2)=2 against B(1,0)=1: one bound(3) draw, A below 2.
     let t = table(
@@ -558,7 +559,11 @@ fn pool_filters_by_effective_weight() {
             "minecraft:b"
         };
         let mut rng = LegacyRandom::new(seed);
-        assert_eq!(names(&ctx.evaluate(&t, &mut rng)), [want], "seed {seed}");
+        assert_eq!(
+            names(&ctx.evaluate_status(&t, &mut rng).0),
+            [want],
+            "seed {seed}"
+        );
         assert_eq!(rng.next_long(), expected.next_long(), "seed {seed}");
     }
 }
@@ -580,7 +585,7 @@ fn pool_total_wraps_and_negative_aborts() {
         {"rolls": 1, "entries": [plain("minecraft:diamond")]},
     ]});
     let mut rng = LegacyRandom::new(3);
-    let drops = ctx.evaluate(&t, &mut rng);
+    let drops = ctx.evaluate_status(&t, &mut rng).0;
     assert_eq!(
         drops.iter().map(|d| &*d.item).collect::<Vec<_>>(),
         ["minecraft:stone"]
@@ -593,7 +598,7 @@ fn pool_total_wraps_and_negative_aborts() {
         let mut expected = LegacyRandom::new(seed);
         expected.next_int_bound(2_147_483_645).unwrap();
         let mut rng = LegacyRandom::new(seed);
-        let drops = ctx.evaluate(&t, &mut rng);
+        let drops = ctx.evaluate_status(&t, &mut rng).0;
         assert_eq!(
             drops.iter().map(|d| &*d.item).collect::<Vec<_>>(),
             ["minecraft:a"],
@@ -623,7 +628,7 @@ fn nested_table_abort_keeps_pre_throw_stacks() {
         {"rolls": 1, "entries": [plain("minecraft:diamond")]},
     ]});
     let mut rng = LegacyRandom::new(3);
-    let drops = ctx.evaluate(&outer, &mut rng);
+    let drops = ctx.evaluate_status(&outer, &mut rng).0;
     assert_eq!(
         drops.iter().map(|d| &*d.item).collect::<Vec<_>>(),
         ["minecraft:stone"]
@@ -673,7 +678,7 @@ fn nested_stacks_stream_through_outer_modifiers_in_order() {
             saw_buffered_difference = true;
         }
         let mut rng = LegacyRandom::new(seed);
-        let drops = ctx.evaluate(&outer, &mut rng);
+        let drops = ctx.evaluate_status(&outer, &mut rng).0;
         assert_eq!(
             drops.iter().map(|d| d.count).collect::<Vec<_>>(),
             want.iter().map(|n| *n as u32).collect::<Vec<_>>(),
