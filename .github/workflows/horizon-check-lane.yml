@@ -294,6 +294,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git remote set-url origin https://github.com/horizon-rust/horizon.git
+          git fetch -q --no-tags origin "refs/tags/sdk-*:refs/tags/sdk-*"
+          git for-each-ref --merged HEAD^1 "refs/tags/sdk-*" | tail -5
           cargo build --locked --quiet -p horizon-stage --bin horizon-stage
           HORIZON_STAGE_TOOL="${CARGO_TARGET_DIR:-$PWD/target}/debug/horizon-stage" \
             WIRE_LAYOUTS_STORE="${CARGO_TARGET_DIR:-$PWD/target}/wire-layouts" python3 tools/ci/surface_report.py
