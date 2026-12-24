@@ -34,7 +34,7 @@ on:
         default: main
         type: string
       tier:
-        description: 'fast = tree, lint, server, launcher, mod-api, test; full adds native clippy, windows-wasm, linux-arm64, published-mods'
+        description: 'fast = tree, lint, server, launcher, mod-api (Rust tests cut, local touched tests only); full adds Rust tests, native clippy, windows-wasm, linux-arm64, published-mods'
         required: true
         default: fast
         type: choice
@@ -293,6 +293,7 @@ jobs:
           GITHUB_REPOSITORY: horizon-rust/horizon
           GH_TOKEN: ${{ github.token }}
         run: |
+          export GITHUB_REPOSITORY=horizon-rust/horizon
           git remote set-url origin https://github.com/horizon-rust/horizon.git
           git fetch -q --no-tags origin "refs/tags/sdk-*:refs/tags/sdk-*"
           git for-each-ref --merged HEAD^1 "refs/tags/sdk-*" | tail -5
@@ -302,7 +303,7 @@ jobs:
   verify-test:
     name: verify (Rust tests)
     needs: resolve
-    if: github.repository == 'SkyeSlav/horizon'
+    if: github.repository == 'SkyeSlav/horizon' && inputs.tier == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -533,10 +534,10 @@ jobs:
           PUBLISHED: ${{ needs.published-mods.result }}
         run: |
           echo "tier $TIER: resolve $RESOLVE, tree $TREE, lint $LINT, server $SERVER, launcher $LAUNCHER, mod API $MODAPI, test $TEST, native clippy $NATIVE, windows wasm cache $WINDOWS_WASM_CACHE, linux arm64 $ARM64, published mods $PUBLISHED"
-          for part in "$RESOLVE" "$TREE" "$LINT" "$SERVER" "$LAUNCHER" "$MODAPI" "$TEST"; do
+          for part in "$RESOLVE" "$TREE" "$LINT" "$SERVER" "$LAUNCHER" "$MODAPI"; do
             [ "$part" = success ] || exit 1
           done
-          for part in "$NATIVE" "$WINDOWS_WASM_CACHE" "$ARM64" "$PUBLISHED"; do
+          for part in "$TEST" "$NATIVE" "$WINDOWS_WASM_CACHE" "$ARM64" "$PUBLISHED"; do
             if [ "$TIER" = full ]; then
               [ "$part" = success ] || exit 1
             else
