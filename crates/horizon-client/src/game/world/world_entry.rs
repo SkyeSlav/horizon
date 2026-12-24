@@ -990,8 +990,19 @@ impl Game<'_> {
             },
             self.bind_villager_types(pack_tags.get("worldgen/biome"))?,
         )?;
-        let data_maps = native_data_maps::DataMaps::load(&data_map_types, &overlay, &registries)
-            .with_builtins(builtin)
+        let mut data_maps =
+            native_data_maps::DataMaps::load(&data_map_types, &overlay, &registries)
+                .with_builtins(builtin);
+        // Invalid transformables drop with entry errors before the synced
+        // snapshot is prepared, so a nested null cannot block world open or
+        // `/reload`; valid entries still stage, install and sync.
+        {
+            use native_data_maps::MapRegistries as _;
+            data_maps.retain_valid_transformables(|block| {
+                registries.contains("minecraft:block", block)
+            });
+        }
+        let data_maps = data_maps
             .prepare_sync()?
             .with_biome_keys(mod_api::__private::BiomeKeys::new(
                 horizon_client::datapack_net::next_session(),

@@ -328,17 +328,13 @@ impl Screen {
         }
     }
 }
-/// The vanilla `state` a `transformer` table entry offers to `ability`: hoe and
-/// shovel tables have one action each; the axe's strip, scrape and wax-off lists
-/// are one untagged list in `BlockTransformers.bootstrap`, so its particle names it.
-fn vanilla_tool_state(
-    transformer: &str,
-    particle: &str,
-    ability: mod_api::ToolAbility,
-    state: BlockStateId,
-) -> Option<BlockStateId> {
+/// The ability a vanilla `transformer` table entry is for: hoe and shovel
+/// tables have one action each; the axe's strip, scrape and wax-off lists are
+/// one untagged list in `BlockTransformers.bootstrap`, so its particle names
+/// it. None for a transformer with no tool ability.
+fn vanilla_tool_ability(transformer: &str, particle: &str) -> Option<mod_api::ToolAbility> {
     use mod_api::ToolAbility::*;
-    let action = match transformer {
+    Some(match transformer {
         "minecraft:axe" => match particle {
             "scrape" => AxeScrape,
             "wax_off" => AxeWaxOff,
@@ -347,8 +343,17 @@ fn vanilla_tool_state(
         "minecraft:shovel" => ShovelFlatten,
         "minecraft:hoe" => HoeTill,
         _ => return None,
-    };
-    (action == ability).then_some(state)
+    })
+}
+
+/// The vanilla `state` a `transformer` table entry offers to `ability`.
+fn vanilla_tool_state(
+    transformer: &str,
+    particle: &str,
+    ability: mod_api::ToolAbility,
+    state: BlockStateId,
+) -> Option<BlockStateId> {
+    (vanilla_tool_ability(transformer, particle) == Some(ability)).then_some(state)
 }
 
 struct Mining {
@@ -6900,6 +6905,7 @@ impl Game<'_> {
         self.pending_autosave_notification = false;
         self.session_lock = None;
         self.clear_world_parts();
+        self.clear_transformables();
         self.world_adopted = false;
         self.world_icon = None;
         horizon_client::crash::clear_detail("World");
@@ -7237,7 +7243,13 @@ impl Game<'_> {
                     .and_then(|(state, t)| vanilla_tool_state(id, &t.particle, ability, *state))
                     .or_else(|| appended.and_then(|(new, from)| (from == ability).then_some(new))),
             };
-            let matches_vanilla = vanilla.is_some() && mapped.is_none();
+            // Vanilla metadata (sound, loot, particles) belongs only to the
+            // ability the vanilla entry is for: a hook that creates a strip
+            // on a wax-off block gets the strip result, not wax-off metadata.
+            let matches_vanilla = mapped.is_none()
+                && vanilla
+                    .as_ref()
+                    .is_some_and(|(_, t)| vanilla_tool_ability(id, &t.particle) == Some(ability));
             let mut cancel = false;
             let tool = mod_api::ToolUse::from(mod_api::__private::built::ToolUse {
                 player,

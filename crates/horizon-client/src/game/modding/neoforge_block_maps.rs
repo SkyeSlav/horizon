@@ -137,11 +137,10 @@ impl Game<'_> {
     }
 
     /// Install transformables a remote client received with the synced data
-    /// maps: transformables replace, siblings stay.
+    /// maps: transformables replace, siblings stay. A joined server that
+    /// sent no data-map sync clears the last world's transformables instead
+    /// of leaving them stale.
     pub(in crate::game) fn install_remote_block_maps(&self) {
-        let Some(remote) = self.remote.as_ref() else {
-            return;
-        };
         let local = self.res.behaviours().block_maps();
         let table = &self.res.behaviours().table;
         let rank = |block: &str| {
@@ -150,13 +149,23 @@ impl Game<'_> {
                 .map_or(u32::MAX, |b| u32::from(b.0))
         };
         let known = |block: &str| table.block_by_name(block).is_some();
-        let synced = remote
-            .data_maps
+        let synced = self
+            .remote
             .as_ref()
+            .and_then(|remote| remote.data_maps.as_ref())
             .and_then(|data_maps| maps_from_synced(data_maps, rank, known));
         self.res
             .behaviours()
             .set_block_maps(merged_remote_block_maps(local, synced));
+    }
+
+    /// Clear the installed transformables, keeping the sibling maps: on
+    /// disconnect and world close, so no stale table outlives its world.
+    pub(in crate::game) fn clear_transformables(&self) {
+        let local = self.res.behaviours().block_maps();
+        self.res
+            .behaviours()
+            .set_block_maps(merged_remote_block_maps(local, None));
     }
 }
 
@@ -538,6 +547,180 @@ mod tests {
                 .any(|e| e.contains("test:example_dirt")),
             "{:?}",
             missing_maps.transform_errors()
+        );
+    }
+
+    #[test]
+    fn pack_files_merge_transformables_by_source_and_tool() {
+        let file = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
+        let files = overlay_files(vec![(
+            "data_maps/neoforge:block/transformables".to_owned(),
+            vec![
+                file(
+                    json!({"values": {"test:example_log": {"block": "test:stripped_example_log", "item": "minecraft:axe"}}}),
+                ),
+                file(
+                    json!({"values": {"test:example_log": {"block": "test:example_farmland", "item": "minecraft:hoe"}}}),
+                ),
+                file(
+                    json!({"values": {"test:example_log": {"block": "test:other_stripped", "item": "minecraft:axe"}}}),
+                ),
+            ],
+        )]);
+        let ids = [
+            "test:example_log",
+            "test:stripped_example_log",
+            "test:other_stripped",
+            "test:example_farmland",
+        ]
+        .map(String::from);
+        let block_maps = load_files(&files, &ids).unwrap();
+        assert_eq!(
+            block_maps.transformed("test:example_log", "minecraft:axe"),
+            Some("test:other_stripped")
+        );
+        assert_eq!(
+            block_maps.transformed("test:example_log", "minecraft:hoe"),
+            Some("test:example_farmland")
+        );
+        // The staged store and the synced snapshot carry the same merge.
+        let overlay = horizon_world::loot::PackOverlay {
+            files: &files,
+            ..horizon_world::loot::PackOverlay::NONE
+        };
+        let items = horizon_client::items::Items::empty();
+        let registries = WorldRegistries::new(
+            [("minecraft:block", ids.as_slice())],
+            None,
+            &items,
+            std::path::Path::new(""),
+            &overlay,
+        );
+        let types = [transformables_type()];
+        let server = DataMaps::load(&types, &overlay, &registries)
+            .prepare_sync()
+            .expect("sync");
+        let snapshot = server.sync_snapshot().unwrap().expect("published");
+        let encoded = snapshot.encode().expect("encodes");
+        let client = DataMaps::from_synced(
+            horizon_client::data_maps_net::SyncedDataMaps::decode(&encoded).unwrap(),
+        );
+        let known = |block: &str| ids.iter().any(|id| id == block);
+        let server_maps = maps_from_loaded(&server, |_| 0, known).unwrap();
+        let client_maps = maps_from_synced(&client, |_| 0, known).unwrap();
+        for maps in [&server_maps, &client_maps] {
+            assert_eq!(
+                maps.transformed("test:example_log", "minecraft:axe"),
+                Some("test:other_stripped")
+            );
+            assert_eq!(
+                maps.transformed("test:example_log", "minecraft:hoe"),
+                Some("test:example_farmland")
+            );
+        }
+    }
+
+    #[test]
+    fn transformable_block_keys_normalize_before_packs_conflict() {
+        let file = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
+        let files = overlay_files(vec![(
+            "data_maps/neoforge:block/transformables".to_owned(),
+            vec![
+                file(
+                    json!({"values": {"example_log": {"block": "test:stripped_example_log", "item": "minecraft:axe"}}}),
+                ),
+                file(
+                    json!({"values": {"minecraft:example_log": {"block": "test:example_farmland", "item": "minecraft:hoe"}}}),
+                ),
+            ],
+        )]);
+        let ids = [
+            "minecraft:example_log",
+            "test:stripped_example_log",
+            "test:example_farmland",
+        ]
+        .map(String::from);
+        let block_maps = load_files(&files, &ids).unwrap();
+        assert_eq!(
+            block_maps.transformed("minecraft:example_log", "minecraft:axe"),
+            Some("test:stripped_example_log")
+        );
+        assert_eq!(
+            block_maps.transformed("minecraft:example_log", "minecraft:hoe"),
+            Some("test:example_farmland")
+        );
+        // A remove in either spelling takes the entry out.
+        let removed = overlay_files(vec![(
+            "data_maps/neoforge:block/transformables".to_owned(),
+            vec![
+                file(
+                    json!({"values": {"minecraft:example_log": {"block": "test:stripped_example_log", "item": "minecraft:axe"}}}),
+                ),
+                file(json!({"values": {}, "remove": ["example_log"]})),
+            ],
+        )]);
+        assert!(load_files(&removed, &ids).is_none());
+    }
+
+    #[test]
+    fn invalid_transformables_drop_before_the_synced_snapshot() {
+        let file = |value: serde_json::Value| vec![serde_json::to_vec(&value).unwrap()];
+        let files = overlay_files(vec![(
+            "data_maps/neoforge:block/transformables".to_owned(),
+            file(json!({"values": {
+                "test:example_log": {"block": "test:stripped_example_log", "item": "minecraft:axe"},
+                "test:example_dirt": {"block": null, "item": "minecraft:hoe"},
+                "test:other_log": {"block": "test:stripped_other_log", "item": "minecraft:axe", "extra": {"x": null}},
+                "#minecraft:logs": {"block": "test:stripped_example_log", "item": "minecraft:axe"}
+            }})),
+        )]);
+        let ids = [
+            "minecraft:oak_log",
+            "test:example_log",
+            "test:stripped_example_log",
+            "test:example_dirt",
+            "test:other_log",
+            "test:stripped_other_log",
+        ]
+        .map(String::from);
+        let overlay = horizon_world::loot::PackOverlay {
+            files: &files,
+            ..horizon_world::loot::PackOverlay::NONE
+        };
+        let items = horizon_client::items::Items::empty();
+        let registries = WorldRegistries::new(
+            [("minecraft:block", ids.as_slice())],
+            None,
+            &items,
+            std::path::Path::new(""),
+            &overlay,
+        );
+        let types = [transformables_type()];
+        let mut server = DataMaps::load(&types, &overlay, &registries);
+        let known = |block: &str| ids.iter().any(|id| id == block);
+        let errors = server.retain_valid_transformables(known);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        for key in ["test:example_dirt", "test:other_log", "#minecraft:logs"] {
+            assert!(errors.iter().any(|e| e.contains(key)), "{errors:?}");
+        }
+        let server = server.prepare_sync().expect("sync after dropping invalid");
+        let snapshot = server.sync_snapshot().unwrap().expect("published");
+        let encoded = snapshot.encode().expect("encodes");
+        let client = DataMaps::from_synced(
+            horizon_client::data_maps_net::SyncedDataMaps::decode(&encoded).unwrap(),
+        );
+        let client_maps = maps_from_synced(&client, |_| 0, known).unwrap();
+        assert_eq!(
+            client_maps.transformed("test:example_log", "minecraft:axe"),
+            Some("test:stripped_example_log")
+        );
+        assert_eq!(
+            client_maps.transformed("test:other_log", "minecraft:axe"),
+            None
+        );
+        assert_eq!(
+            client_maps.transformed("test:example_dirt", "minecraft:hoe"),
+            None
         );
     }
 }

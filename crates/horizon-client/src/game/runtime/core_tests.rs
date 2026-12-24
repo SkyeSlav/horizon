@@ -424,6 +424,26 @@ fn tool_transform_keeps_hoe_and_shovel_results_with_scrape_particle() {
         );
     }
 }
+
+#[test]
+fn vanilla_axe_metadata_belongs_to_its_own_ability() {
+    use mod_api::ToolAbility::{AxeScrape, AxeStrip, AxeWaxOff};
+    // A wax-off entry offers nothing to a strip or scrape hook, so the hook
+    // result takes the current ability's sound and particles, not wax-off's.
+    assert_eq!(
+        vanilla_tool_ability("minecraft:axe", "wax_off"),
+        Some(AxeWaxOff)
+    );
+    assert_ne!(
+        vanilla_tool_ability("minecraft:axe", "wax_off"),
+        Some(AxeStrip)
+    );
+    assert_eq!(
+        vanilla_tool_ability("minecraft:axe", "scrape"),
+        Some(AxeScrape)
+    );
+    assert_eq!(vanilla_tool_ability("minecraft:axe", "none"), Some(AxeStrip));
+}
 /// `MinecraftServer.computeNextAutosaveInterval`: three hundred seconds of
 /// ticks at the rate the server runs at, never fewer than a hundred.
 #[test]

@@ -188,6 +188,17 @@ impl BlockMaps {
     pub fn transform_errors(&self) -> &[String] {
         &self.transform_errors
     }
+    /// The load error `decode_transformable` would record for this entry, or
+    /// `None` when the entry is valid. Does not mutate any maps.
+    pub fn transformable_error(
+        key: &str,
+        value: &Value,
+        known: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        Self::default()
+            .decode_transformable(key, value, &known)
+            .err()
+    }
 
     /// These maps with `neoforge:transformables` (and its refused-entry
     /// errors) replaced by `other`'s, or cleared where `other` is none: the
@@ -231,7 +242,7 @@ impl BlockMaps {
                 "neoforge:transformables {key}: source block is missing"
             ));
         }
-        let pairs = transform_pairs(value)
+        let pairs = transform_pairs(value, &source)
             .map_err(|why| format!("neoforge:transformables {key}: {why}"))?;
         if pairs.is_empty() {
             return Err(format!(
@@ -292,22 +303,20 @@ fn transformer_of(item: &str) -> Option<&'static str> {
 /// `(tool, target)` pairs from a Transformable value: the issue's
 /// `{block, item}`, NeoForge's `{transformer, transform_data}`, or
 /// `{transformers: {id: transform_data}}`.
-fn transform_pairs(value: &Value) -> Result<Vec<(String, String)>, String> {
+fn transform_pairs(value: &Value, source: &str) -> Result<Vec<(String, String)>, String> {
     if let (Some(block), Some(item)) = (value["block"].as_str(), value["item"].as_str()) {
         return Ok(vec![(item.to_owned(), block.to_owned())]);
     }
     if let (Some(transformer), Some(data)) =
         (value["transformer"].as_str(), value.get("transform_data"))
     {
-        let target = provider_target(&data["block_state_provider"])
-            .ok_or_else(|| "transform_data has no target block".to_owned())?;
+        let target = provider_target(&data["block_state_provider"], source)?;
         return Ok(vec![(transformer.to_owned(), target)]);
     }
     if let Some(map) = value["transformers"].as_object() {
         let mut pairs = Vec::new();
         for (transformer, data) in map {
-            let target = provider_target(&data["block_state_provider"])
-                .ok_or_else(|| format!("transformers {transformer} has no target block"))?;
+            let target = provider_target(&data["block_state_provider"], source)?;
             pairs.push((transformer.clone(), target));
         }
         return Ok(pairs);
@@ -315,42 +324,104 @@ fn transform_pairs(value: &Value) -> Result<Vec<(String, String)>, String> {
     Err("not a Transformable".into())
 }
 
-fn provider_target(provider: &Value) -> Option<String> {
+fn provider_target(provider: &Value, source: &str) -> Result<String, String> {
     if let Some(id) = provider.as_str() {
-        return Some(id.to_owned());
+        return Ok(id.to_owned());
     }
     if let Some(id) = provider.get("id").and_then(Value::as_str) {
-        return Some(id.to_owned());
+        return Ok(id.to_owned());
     }
     if let Some(id) = provider
         .get("Name")
         .or_else(|| provider.get("name"))
         .and_then(Value::as_str)
     {
-        return Some(id.to_owned());
+        return Ok(id.to_owned());
     }
     let kind = provider.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
         "minecraft:simple" | "simple" | "minecraft:simple_state_provider" => {
-            provider_target(provider.get("state")?)
+            let state = provider
+                .get("state")
+                .ok_or_else(|| "transform_data has no target block".to_owned())?;
+            provider_target(state, source)
         }
         "minecraft:copy_properties" | "copy_properties" => {
-            provider_target(provider.get("source").or_else(|| provider.get("state"))?)
+            let inner = provider
+                .get("source")
+                .or_else(|| provider.get("state"))
+                .ok_or_else(|| "transform_data has no target block".to_owned())?;
+            provider_target(inner, source)
         }
         "minecraft:rule_based" | "rule_based" | "minecraft:rule_based_state_provider" => {
-            if let Some(rules) = provider.get("rules").and_then(Value::as_array) {
-                for rule in rules {
-                    if let Some(target) = rule.get("then").and_then(provider_target) {
-                        return Some(target);
-                    }
-                }
-            }
-            provider.get("fallback").and_then(provider_target)
+            rule_based_target(provider, source)
         }
-        _ => provider
-            .get("state")
-            .or_else(|| provider.get("source"))
-            .and_then(provider_target),
+        "" if provider.get("type").is_none() => Err("transform_data has no target block".into()),
+        other => Err(format!("unsupported block_state_provider type {other}")),
+    }
+}
+
+fn rule_based_target(provider: &Value, source: &str) -> Result<String, String> {
+    let conditional = || "conditional block_state_provider is not supported".to_owned();
+    let Some(rules) = provider.get("rules").and_then(Value::as_array) else {
+        return Err(conditional());
+    };
+    if rules.is_empty() {
+        return Err(conditional());
+    }
+    for rule in rules {
+        let Some(predicate) = rule.get("if_true") else {
+            return Err(conditional());
+        };
+        if !predicate_provably_true(predicate, source) {
+            return Err(conditional());
+        }
+    }
+    let then = rules[0]
+        .get("then")
+        .ok_or_else(|| "transform_data has no target block".to_owned())?;
+    provider_target(then, source)
+}
+
+fn predicate_provably_true(predicate: &Value, source: &str) -> bool {
+    let kind = predicate.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "minecraft:true" | "true" => true,
+        "minecraft:matching_blocks" | "matching_blocks" => {
+            if predicate.get("properties").is_some() || predicate.get("state").is_some() {
+                return false;
+            }
+            blocks_include(predicate.get("blocks"), source)
+        }
+        "minecraft:any_of" | "any_of" => predicate_terms(predicate).is_some_and(|terms| {
+            terms
+                .iter()
+                .any(|term| predicate_provably_true(term, source))
+        }),
+        "minecraft:all_of" | "all_of" => predicate_terms(predicate).is_some_and(|terms| {
+            !terms.is_empty()
+                && terms
+                    .iter()
+                    .all(|term| predicate_provably_true(term, source))
+        }),
+        _ => false,
+    }
+}
+
+fn predicate_terms(predicate: &Value) -> Option<&Vec<Value>> {
+    predicate
+        .get("predicates")
+        .or_else(|| predicate.get("terms"))
+        .and_then(Value::as_array)
+}
+
+fn blocks_include(blocks: Option<&Value>, source: &str) -> bool {
+    match blocks {
+        Some(Value::String(id)) => full(id) == source,
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .any(|id| id.as_str().is_some_and(|id| full(id) == source)),
+        _ => false,
     }
 }
 
@@ -640,6 +711,130 @@ mod tests {
             maps.transformed("test:example_log", "minecraft:axe"),
             Some("test:stripped_example_log")
         );
+    }
+
+    #[test]
+    fn a_rule_based_predicate_for_a_different_block_is_refused() {
+        let value = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": {"type": "minecraft:matching_blocks", "blocks": "test:example_dirt"},
+                        "then": {"type": "minecraft:copy_properties", "source": "test:stripped_example_log"}
+                    }]
+                }
+            }
+        });
+        let maps = BlockMaps::from_loaded(
+            [],
+            [],
+            [],
+            [("test:example_log", &value)],
+            |_| 0,
+            known_test_block,
+        );
+        assert_eq!(maps.transformed("test:example_log", "minecraft:axe"), None);
+        assert!(
+            maps.transform_errors()
+                .iter()
+                .any(|e| e.contains("test:example_log")),
+            "{:?}",
+            maps.transform_errors()
+        );
+    }
+
+    #[test]
+    fn a_rule_based_fallback_does_not_accept_a_non_provable_predicate() {
+        let value = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": {"type": "minecraft:matching_blocks", "blocks": "test:example_dirt"},
+                        "then": {"type": "minecraft:copy_properties", "source": "test:stripped_example_log"}
+                    }],
+                    "fallback": "test:other_stripped"
+                }
+            }
+        });
+        let maps = BlockMaps::from_loaded(
+            [],
+            [],
+            [],
+            [("test:example_log", &value)],
+            |_| 0,
+            known_test_block,
+        );
+        assert_eq!(maps.transformed("test:example_log", "minecraft:axe"), None);
+        assert!(
+            maps.transform_errors()
+                .iter()
+                .any(|e| e.contains("test:example_log")),
+            "{:?}",
+            maps.transform_errors()
+        );
+    }
+
+    #[test]
+    fn a_weighted_or_unknown_provider_wrapping_a_state_is_refused() {
+        let weighted = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:weighted",
+                    "entries": [{"data": {"Name": "test:stripped_example_log"}, "weight": 1}]
+                }
+            }
+        });
+        let unknown = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:noise",
+                    "state": {"Name": "test:stripped_example_log"}
+                }
+            }
+        });
+        for (key, value) in [
+            ("test:example_log", &weighted),
+            ("test:example_dirt", &unknown),
+        ] {
+            let maps = BlockMaps::from_loaded([], [], [], [(key, value)], |_| 0, known_test_block);
+            assert_eq!(maps.transformed(key, "minecraft:axe"), None);
+            assert!(
+                maps.transform_errors().iter().any(|e| e.contains(key)),
+                "{:?}",
+                maps.transform_errors()
+            );
+        }
+    }
+
+    #[test]
+    fn transformable_error_is_none_for_a_valid_entry_and_names_a_conditional_one() {
+        let valid = json!({"block": "test:stripped_example_log", "item": "minecraft:axe"});
+        let conditional = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": {"type": "minecraft:matching_blocks", "blocks": "test:example_dirt"},
+                        "then": {"type": "minecraft:copy_properties", "source": "test:stripped_example_log"}
+                    }]
+                }
+            }
+        });
+        assert_eq!(
+            BlockMaps::transformable_error("test:example_log", &valid, known_test_block),
+            None
+        );
+        let error =
+            BlockMaps::transformable_error("test:example_log", &conditional, known_test_block)
+                .expect("conditional entry");
+        assert!(error.contains("test:example_log"), "{error}");
     }
 
     #[test]

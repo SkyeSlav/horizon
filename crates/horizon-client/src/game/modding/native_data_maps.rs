@@ -361,6 +361,74 @@ fn apply_removal(
     }
 }
 
+/// Whether `ty` is NeoForge's built-in transformables map, whose entries merge
+/// by source block and tool across files rather than replacing whole, and
+/// whose block keys normalize before files conflict.
+fn is_transformables(ty: &DataMapType) -> bool {
+    ty.id == "neoforge:transformables" && ty.registry == "minecraft:block"
+}
+
+/// The tool a transformable part merges under: the base tool a `*_axe`,
+/// `*_hoe` or `*_shovel` item id decodes to, else the id with `minecraft:`
+/// filled in. A tag stays as written so decoding still refuses it.
+fn transformable_tool_key(tool: &str) -> String {
+    if tool.starts_with('#') {
+        return tool.to_owned();
+    }
+    let id = full_id(tool);
+    match id.as_str() {
+        "minecraft:axe" | "minecraft:hoe" | "minecraft:shovel" => id,
+        other if other.ends_with("_axe") => "minecraft:axe".to_owned(),
+        other if other.ends_with("_hoe") => "minecraft:hoe".to_owned(),
+        other if other.ends_with("_shovel") => "minecraft:shovel".to_owned(),
+        _ => id,
+    }
+}
+
+/// A Transformable value split by tool: `(tool, transform_data)` pairs from
+/// `{block, item}`, `{transformer, transform_data}` or
+/// `{transformers: {id: transform_data}}`. None where the shape is none of
+/// those, so the caller replaces instead of merging a malformed value away.
+fn transformable_parts(value: &Value) -> Option<Vec<(String, Value)>> {
+    if let (Some(block), Some(item)) = (value["block"].as_str(), value["item"].as_str()) {
+        let data = serde_json::json!({ "block_state_provider": block });
+        return Some(vec![(transformable_tool_key(item), data)]);
+    }
+    if let (Some(transformer), Some(data)) =
+        (value["transformer"].as_str(), value.get("transform_data"))
+    {
+        return data
+            .is_object()
+            .then(|| vec![(transformable_tool_key(transformer), data.clone())]);
+    }
+    if let Some(map) = value["transformers"].as_object().filter(|m| !m.is_empty()) {
+        let mut parts = Vec::new();
+        for (transformer, data) in map {
+            if !data.is_object() {
+                return None;
+            }
+            parts.push((transformable_tool_key(transformer), data.clone()));
+        }
+        return Some(parts);
+    }
+    None
+}
+
+/// Two Transformable values for one source block merged by tool, in the
+/// canonical `{transformers: {tool: transform_data}}` form the decoder
+/// accepts: tools only in `existing` survive, `incoming` wins its own tools.
+/// None where either value cannot be split by tool.
+fn merge_transformable_values(existing: &Value, incoming: &Value) -> Option<Value> {
+    let mut transformers = serde_json::Map::new();
+    for (tool, data) in transformable_parts(existing)?
+        .into_iter()
+        .chain(transformable_parts(incoming)?)
+    {
+        transformers.insert(tool, data);
+    }
+    Some(serde_json::json!({ "transformers": transformers }))
+}
+
 /// One file over what earlier files made of the type: `replace` clears it,
 /// `values` attach and merge through `ty.merger` (honoring per-entry `replace`),
 /// then `remove` takes entries or partial values away through `ty.remover`, as
@@ -384,9 +452,17 @@ fn apply_file(
         map.clear();
     }
     let mut unknown = BTreeSet::new();
+    let transformables = is_transformables(ty);
     // Resolve an entry key according to the map type's entry-key mode.
+    // Transformables keys are literal so tags are refused, but a block id
+    // still normalizes (`stone` is `minecraft:stone`) before files conflict,
+    // in values and in remove alike; a tag key stays as written so the
+    // refusal names it.
     let mut members = |key: &str| -> Vec<String> {
         match ty.entry_key {
+            DataMapEntryKey::Literal if transformables && !key.starts_with('#') => {
+                vec![full_id(key)]
+            }
             DataMapEntryKey::Literal => vec![key.to_owned()],
             DataMapEntryKey::UncheckedId => match key.strip_prefix('#') {
                 Some(tag) => registries.tag(registry, &full_id(tag)),
@@ -420,7 +496,17 @@ fn apply_file(
             continue;
         };
         for entry in members(key) {
-            if replace || ty.merger == DataMapMerger::Replace {
+            // Transformables merge by source block and tool across files, so
+            // a later pack's hoe does not lose an earlier pack's axe for the
+            // same block. A per-entry replace still replaces whole, and a
+            // value that cannot split by tool replaces so its error surfaces.
+            let merged = (transformables && !replace)
+                .then(|| map.get(&entry))
+                .flatten()
+                .and_then(|existing| merge_transformable_values(existing, &value));
+            if let Some(merged) = merged {
+                map.insert(entry, merged);
+            } else if replace || ty.merger == DataMapMerger::Replace {
                 map.insert(entry, value.clone());
             } else if let Some(existing) = map.get_mut(&entry) {
                 merge_value(existing, value.clone(), ty.merger);
@@ -605,6 +691,45 @@ impl DataMaps {
                     .map(|value| (entry.clone(), value))
             })
             .collect()
+    }
+
+    /// Drop the transformables entries that cannot load or cannot sync (a
+    /// tag key, a missing source or target, an unknown tool, a conditional
+    /// provider, a nested null), logging and returning one entry-naming
+    /// error per dropped entry. Valid entries stay as written, so one bad
+    /// entry cannot block the synced snapshot, world open or `/reload`.
+    /// `known` is whether a block id is in the registry.
+    pub(crate) fn retain_valid_transformables(
+        &mut self,
+        known: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        let Some(MapValues::Json(entries)) = self
+            .maps
+            .get_mut("minecraft:block")
+            .and_then(|maps| maps.get_mut("neoforge:transformables"))
+        else {
+            return errors;
+        };
+        entries.retain(|key, value| {
+            let error = horizon_world::level::BlockMaps::transformable_error(key, value, &known)
+                .or_else(|| {
+                    to_tag(value).err().map(|_| {
+                        format!(
+                            "neoforge:transformables {key}: value cannot sync (nested null or oversized number)"
+                        )
+                    })
+                });
+            match error {
+                Some(error) => {
+                    log::error!("Horizon: {error}");
+                    errors.push(error);
+                    false
+                }
+                None => true,
+            }
+        });
+        errors
     }
 
     /// Validate and encode once while the world tables are still staged.
@@ -802,6 +927,14 @@ impl Game<'_> {
     ) -> Result<Option<Tag>, mod_api::DataMapError> {
         let maps = self.loaded_data_maps()?;
         let key = match maps.entry_key_mode(registry, map) {
+            // Transformables keys normalize at load, so lookups do too.
+            DataMapEntryKey::Literal
+                if map == "neoforge:transformables"
+                    && registry == "minecraft:block"
+                    && !entry.starts_with('#') =>
+            {
+                full_id(entry)
+            }
             DataMapEntryKey::Literal => entry.to_owned(),
             _ => full_id(entry),
         };

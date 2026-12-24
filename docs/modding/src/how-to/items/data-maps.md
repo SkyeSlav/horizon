@@ -179,9 +179,13 @@ keep vanilla's own lists. A block the maps don't name keeps vanilla's behaviour.
 - `neoforge:transformables`: extra axe, hoe and shovel transforms appended after
   vanilla's `block_transformer` table. A value is `{ "block", "item" }` (the tool
   or transformer id), or NeoForge's `{ "transformer", "transform_data" }` /
-  `{ "transformers" }` forms. Tags are refused. A later pack's same block+tool
-  replaces the earlier target; a mod entry for a vanilla block+tool does not
-  replace vanilla. The map syncs to Horizon clients.
+  `{ "transformers" }` forms. Tags are refused. Files merge by source block
+  and tool: a later pack's same block+tool replaces the earlier target, and
+  its other tools keep theirs; a mod entry for a vanilla block+tool does not
+  replace vanilla. A conditional `block_state_provider` is refused unless its
+  predicate is provably true for the source block. An invalid entry drops
+  with an error naming it; the rest still load. The map syncs to Horizon
+  clients.
 
 `generate_block_transform` and `block_transform_appenders` are not read
 yet ([arismoko/horizon#3359](https://github.com/arismoko/horizon/issues/3359)).

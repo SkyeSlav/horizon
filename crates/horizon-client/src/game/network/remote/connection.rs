@@ -947,6 +947,8 @@ impl Game<'_> {
             self.sky_darken_memo.set(None);
             r.session.disconnect();
         }
+        // The server's transformables leave with the connection.
+        self.clear_transformables();
         self.set_server_items(None);
         super::super::lan::sync::forget_sync_data();
         self.gui.atlas.clear_object_skins();
