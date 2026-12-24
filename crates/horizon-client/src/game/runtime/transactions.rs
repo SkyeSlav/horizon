@@ -9,8 +9,8 @@
 //! survive abort: the journal restores storage, not observer calls or scheduled comparator
 //! ticks that already happened.
 //!
-//! Covered here: block entities (slots, saved compound, custom name, lock, loot roll, attachments), a hopper's cooldown and
-//! cauldron and composter block states. The attachment map of every other holder (an entity, a player, a
+//! Covered here: block entities (slots, saved compound, custom name, lock, loot roll, attachments), a hopper's cooldown,
+//! a decorated pot's saved tag, and cauldron and composter block states. The attachment map of every other holder (an entity, a player, a
 //! chunk, the level) is kept on the first access to it through `attachment_map`. A block's tentative state is stored only (`World::set_stored`): the
 //! one real write, with its remesh, relight and logs, is at the root commit. A jukebox is
 //! told at the root commit from its record before and after, so a disc swapped in one
@@ -122,6 +122,10 @@ pub(super) struct Level {
     /// transaction first wrote it, for a block entity not kept whole in `block_entities`: a
     /// move through a container keeps the slot it touches, not the entity's whole saved data.
     slots: HashMap<(Pos, usize), KeptSlot>,
+    /// Each decorated pot's saved tag before this transaction first wrote it. None where
+    /// the pot had no saved entity yet. An abort puts the tag back exactly, including
+    /// provenance identity and quarantine holds stored on the item.
+    saved_pots: HashMap<Pos, Option<horizon_core::nbt::Tag>>,
     /// Each block's state before this transaction first wrote it.
     blocks: HashMap<Pos, BlockStateId>,
     /// Composter-local random streams before this depth first evaluated their layers.
@@ -608,6 +612,7 @@ impl Game<'_> {
                     })
                 };
                 let slots = std::mem::take(&mut level.slots);
+                let saved_pots = std::mem::take(&mut level.saved_pots);
                 let block_entities = std::mem::take(&mut level.block_entities);
                 let removed_block_entities = std::mem::take(&mut level.removed_block_entities);
                 let unjournaled_blocks = std::mem::take(&mut level.unjournaled_blocks);
@@ -742,6 +747,11 @@ impl Game<'_> {
                             },
                             other => self.transactions[outer_idx].after.push(other),
                         }
+                    }
+                }
+                if let Some(idx) = ancestor {
+                    for (pos, kept) in saved_pots {
+                        self.transactions[idx].saved_pots.entry(pos).or_insert(kept);
                     }
                 }
                 // The nearest enclosing transaction of this level takes its entities and
@@ -992,6 +1002,18 @@ impl Game<'_> {
                 .get(&pos)
                 .and_then(|entity| entity.slots().get(slot).cloned().flatten()),
             generation: self.world.block_entities.generation(&pos),
+        });
+    }
+    /// Keeps a decorated pot's saved tag as it is, if a transaction is open in this level
+    /// and hasn't yet. Capability writes to the pot journal this tag so an abort restores
+    /// the held stack, including provenance identity and quarantine holds.
+    pub(super) fn journal_saved_pot(&mut self, pos: Pos) {
+        let dim = self.dim;
+        let Some(level) = entities::open_in(&mut self.transactions, dim) else {
+            return;
+        };
+        level.saved_pots.entry(pos).or_insert_with(|| {
+            crate::game::spill::saved_entity(&self.world, [pos.0, pos.1, pos.2])
         });
     }
     /// Records `chunk`'s prior unsaved mark in the open transaction and marks it unsaved, so
@@ -1630,6 +1652,9 @@ impl Game<'_> {
         // After the whole entities: a slot kept here was kept before any whole capture of its
         // entity at this depth, so its stack is the older one. Only into the block entity it
         // was taken from: one a write replaced (a `set_block` in the transaction) is left as is.
+        for (pos, kept) in level.saved_pots {
+            crate::game::spill::restore_saved_entity(&mut self.world, [pos.0, pos.1, pos.2], kept);
+        }
         for ((pos, slot), kept) in level.slots {
             if self.world.block_entities.generation(&pos) != kept.generation {
                 continue;
