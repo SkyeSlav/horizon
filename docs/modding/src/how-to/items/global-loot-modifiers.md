@@ -1,60 +1,49 @@
 # Global loot modifiers
 
-NeoForge global loot modifiers add drops to loot a pack does not own. Horizon
-loads the built-in `neoforge:add_table` slice in the legacy global-list
-format described here. NeoForge 26.4's current format, where modifier files
-are discovered directly, sorted by `priority`, and carry a singular
-`condition`, is not loaded yet: a file with a `condition` or `priority`
-field is a load error naming the file, so it never runs without its
-condition. List the modifier in the global list and write its conditions
-as a `conditions` array instead.
+A NeoForge global loot modifier changes loot from tables your pack does not own. Horizon reads the
+files in NeoForge's current format and supports its built-in type `neoforge:add_table`.
 
 ## Files
 
-- Modifier definition: `data/<namespace>/loot_modifiers/<name>.json`
-- Global list: `data/neoforge/loot_modifiers/global_loot_modifiers.json`
-
-```json
-{"replace": false, "entries": ["examplemod:pig_ham"]}
-```
-
-The global list is the one ordered list of modifiers. Entries apply in list
-order. Packs layer the list file: `"replace": true` drops earlier entries,
-otherwise entries append. A modifier definition follows loot-table overlay
-rules: the top pack's file for that id wins. Reloading data rebuilds the list.
-
-## `neoforge:add_table`
+Every `data/<namespace>/loot_modifiers/<path>.json` is a modifier; there is no list to register it
+in. When several packs have the same file, the top pack's wins, as for loot tables. `/reload` reads
+them again. [Load conditions](conditional-data.md) work as in other data files.
 
 ```json
 {
   "type": "neoforge:add_table",
-  "conditions": [],
+  "condition": {
+    "type": "neoforge:loot_table_id",
+    "loot_table_id": "minecraft:entities/pig"
+  },
   "table": "examplemod:gameplay/pig_ham"
 }
 ```
 
-`conditions` uses the same loot condition types the rest of Horizon already
-evaluates. A missing or empty `conditions` array means the modifier always
-applies.
+- `table`: the loot table to roll. Its items join the loot being modified.
+- `condition` (optional): a loot condition, tested with the parameters of the roll being modified.
+  Without one the modifier applies to **every** loot roll. Use `minecraft:all_of` or
+  `minecraft:any_of` for several conditions.
+- `priority` (optional, default 1000): higher runs first. Modifiers of equal priority run in id
+  order; NeoForge leaves that order open, so don't rely on it.
+
+One load keeps at most 4096 modifiers.
 
 ## When modifiers run
 
-Modifiers run once per **root** loot roll, after the base table and before
-`native_loot_drops` sees entity or block drops. Root rolls include entity
-death, block break, chest and container generation, fishing, vault, barter,
-gift, archaeology, trial spawner rewards, and other `getRandomItems` entry
-points.
-
-A nested table rolled from inside another table, including the table named by
-`add_table`, does not run the modifier list again.
+Modifiers run once per **root** loot roll, after its table and before `native_loot_drops` sees
+entity or block drops: entity deaths, broken blocks, containers, fishing, vaults, bartering, gifts,
+archaeology, trial spawners and `/loot`. They don't run on a table nested in another table, nor on
+the table an `add_table` rolls. With no modifiers loaded, a roll draws the same random numbers as in
+vanilla.
 
 ## Load errors
 
-An unknown modifier type, a missing `table`, malformed JSON, or a
-current-format `condition` or `priority` field is a load error that names
-the file. Other modifiers still load and apply.
+A file that doesn't load is logged with its path and left out; the other modifiers still apply. That
+covers malformed JSON, an unknown type, a missing table and an invalid condition. Files of NeoForge's
+older format are refused too: `data/neoforge/loot_modifiers/global_loot_modifiers.json`, and a
+modifier with a `conditions` list.
 
-## Out of scope
+## Not supported
 
-Custom modifier codecs and registries, and modifier types other than
-`neoforge:add_table` (including remove and replace), are not loaded.
+Modifier types of your own, and NeoForge's Java codecs for them.
