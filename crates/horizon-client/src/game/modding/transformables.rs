@@ -6,7 +6,7 @@
 //! An entry applies to the block it is attached to and no other, whatever its provider matches:
 //! the data map asks the same of its files.
 use super::Game;
-use super::native_data_maps::{DataMapType, DataMaps, MapValues, full_id};
+use super::native_data_maps::{DataMapType, DataMaps, MapValues};
 use horizon_client::block_transform::Transformables;
 use horizon_client::lan::data::world::Definitions;
 use horizon_client_core::identifier::parse_identifier;
@@ -137,7 +137,7 @@ impl DataMaps {
                 return false;
             };
             transformers.retain(|id, data| {
-                let sound = data["sound"].as_str().map(full_id);
+                let sound = data["sound"].as_str().and_then(parse_identifier);
                 let result = if super::data_map_json::to_tag(data).is_err() {
                     Err("a null or an oversized number".to_owned())
                 } else if let Some(sound) = sound.filter(|sound| !known_sound(sound)) {

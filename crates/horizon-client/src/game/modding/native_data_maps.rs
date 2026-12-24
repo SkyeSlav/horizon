@@ -186,7 +186,7 @@ pub(crate) struct DataMaps {
 }
 
 /// `minecraft:` for an id written without a namespace.
-pub(super) fn full_id(id: &str) -> String {
+fn full_id(id: &str) -> String {
     if id.contains(':') {
         id.to_owned()
     } else {
