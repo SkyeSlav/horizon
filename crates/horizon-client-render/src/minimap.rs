@@ -214,6 +214,118 @@ impl View {
         // The direction (0, -1) in the map's (right, -forward) basis.
         (-r[1] as f32, f[1] as f32)
     }
+    /// Image-pixel offset from the map centre (x right, y down) of world `[x, z]`.
+    /// `None` when the position or the scale is not finite.
+    pub fn project(&self, at: [f64; 2]) -> Option<(f64, f64)> {
+        if !at[0].is_finite()
+            || !at[1].is_finite()
+            || !self.x.is_finite()
+            || !self.z.is_finite()
+            || !self.blocks_per_pixel.is_finite()
+            || self.blocks_per_pixel == 0.0
+        {
+            return None;
+        }
+        let bpp = f64::from(self.blocks_per_pixel);
+        let dx = at[0] - self.x;
+        let dz = at[1] - self.z;
+        let (r, f) = self.axes();
+        let u = (dx * r[0] + dz * r[1]) / bpp;
+        let v = -(dx * f[0] + dz * f[1]) / bpp;
+        (u.is_finite() && v.is_finite()).then_some((u, v))
+    }
+    /// Whether image offset `(u, v)` sits in the visible map: the square, or
+    /// the circle inside a round map's border.
+    pub fn marker_visible(&self, u: f64, v: f64) -> bool {
+        let half = SIZE as f64 / 2.0;
+        if self.round {
+            let rim = half - BORDER_INSET;
+            u * u + v * v <= rim * rim
+        } else {
+            u.abs() <= half && v.abs() <= half
+        }
+    }
+    /// Pin `(u, v)` to the rim in its direction from the centre.
+    pub fn clamp_marker(&self, u: f64, v: f64) -> (f64, f64) {
+        let half = SIZE as f64 / 2.0;
+        if self.round {
+            let rim = half - BORDER_INSET;
+            let d = (u * u + v * v).sqrt();
+            if d <= rim || d == 0.0 {
+                (u, v)
+            } else {
+                (u * rim / d, v * rim / d)
+            }
+        } else {
+            let m = u.abs().max(v.abs());
+            if m <= half || m == 0.0 {
+                (u, v)
+            } else {
+                (u * half / m, v * half / m)
+            }
+        }
+    }
+}
+
+/// Markers kept per frame, so one mod cannot flood the HUD.
+pub const MAX_MARKERS: usize = 64;
+/// Longest label drawn beside a marker, in characters.
+pub const MAX_LABEL_CHARS: usize = 24;
+/// Round maps leave this many image pixels as the rim (`compose`).
+const BORDER_INSET: f64 = 1.5;
+
+/// A marker after projection, ready to draw on the HUD map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedMarker {
+    /// Offset from the map centre in GUI pixels (x right, y down).
+    pub dx: f32,
+    pub dy: f32,
+    /// Atlas sprite, or `None` for a coloured dot.
+    pub sprite: Option<String>,
+    /// Tint or dot colour as `0xRRGGBB`.
+    pub rgb: u32,
+    /// Label beside the icon; empty draws none.
+    pub label: String,
+}
+
+/// Project, clip, clamp, filter and cap `markers` for a map of GUI side `size`.
+pub fn place_markers(
+    view: &View,
+    size: f32,
+    dimension: &str,
+    markers: &[mod_api::MinimapMarker],
+) -> Vec<PlacedMarker> {
+    if !size.is_finite() || size <= 0.0 {
+        return Vec::new();
+    }
+    let scale = f64::from(size) / SIZE as f64;
+    let mut out = Vec::new();
+    for marker in markers.iter().take(MAX_MARKERS) {
+        if marker.dimension.as_deref().is_some_and(|d| d != dimension) {
+            continue;
+        }
+        let Some((mut u, mut v)) = view.project(marker.at) else {
+            continue;
+        };
+        if !view.marker_visible(u, v) {
+            if !marker.clamp_to_edge {
+                continue;
+            }
+            (u, v) = view.clamp_marker(u, v);
+        }
+        out.push(PlacedMarker {
+            dx: (u * scale) as f32,
+            dy: (v * scale) as f32,
+            sprite: marker.sprite.clone(),
+            rgb: marker.rgb,
+            label: truncate_label(&marker.label),
+        });
+    }
+    out
+}
+
+fn truncate_label(label: &str) -> String {
+    label.chars().take(MAX_LABEL_CHARS).collect()
 }
 
 /// `MapColor.getColorFromPackedId` as RGBA.
@@ -685,5 +797,145 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 49);
+    }
+
+    fn north_up() -> View {
+        View {
+            x: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            rotate: false,
+            blocks_per_pixel: 1.0,
+            round: false,
+        }
+    }
+
+    fn marker(at: [f64; 2]) -> mod_api::MinimapMarker {
+        mod_api::MinimapMarker::new(at)
+    }
+
+    fn placed(view: &View, markers: &[mod_api::MinimapMarker]) -> Vec<PlacedMarker> {
+        place_markers(view, SIZE as f32, "minecraft:overworld", markers)
+    }
+
+    #[test]
+    fn a_marker_at_the_player_draws_at_the_map_centre() {
+        let view = north_up();
+        let out = placed(&view, &[marker([0.0, 0.0])]);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].dx, out[0].dy), (0.0, 0.0));
+    }
+
+    #[test]
+    fn north_east_south_west_land_on_the_matching_sides_north_up() {
+        let view = north_up();
+        let out = placed(
+            &view,
+            &[
+                marker([0.0, -10.0]),
+                marker([10.0, 0.0]),
+                marker([0.0, 10.0]),
+                marker([-10.0, 0.0]),
+            ],
+        );
+        assert_eq!(out.len(), 4);
+        assert_eq!((out[0].dx, out[0].dy), (0.0, -10.0));
+        assert_eq!((out[1].dx, out[1].dy), (10.0, 0.0));
+        assert_eq!((out[2].dx, out[2].dy), (0.0, 10.0));
+        assert_eq!((out[3].dx, out[3].dy), (-10.0, 0.0));
+    }
+
+    #[test]
+    fn markers_rotate_with_the_view_when_the_map_turns() {
+        let mut view = north_up();
+        view.rotate = true;
+        view.yaw = 0.0;
+        let out = placed(&view, &[marker([0.0, -10.0]), marker([10.0, 0.0])]);
+        assert_eq!(out.len(), 2);
+        // Yaw 0 faces south, so north is down and east is left.
+        assert_eq!((out[0].dx, out[0].dy), (0.0, 10.0));
+        assert_eq!((out[1].dx, out[1].dy), (-10.0, 0.0));
+    }
+
+    #[test]
+    fn a_far_marker_clamps_to_the_rim_or_hides() {
+        let mut square = north_up();
+        let mut far = marker([1000.0, 0.0]);
+        far.clamp_to_edge = true;
+        let on_square = placed(&square, &[far.clone()]);
+        assert_eq!(on_square.len(), 1);
+        assert_eq!((on_square[0].dx, on_square[0].dy), (64.0, 0.0));
+
+        far.clamp_to_edge = false;
+        assert!(placed(&square, &[far.clone()]).is_empty());
+
+        square.round = true;
+        far.clamp_to_edge = true;
+        let on_round = placed(&square, &[far.clone()]);
+        assert_eq!(on_round.len(), 1);
+        assert!((on_round[0].dx - 62.5).abs() < 1e-4);
+        assert_eq!(on_round[0].dy, 0.0);
+
+        far.clamp_to_edge = false;
+        assert!(placed(&square, &[far]).is_empty());
+    }
+
+    #[test]
+    fn a_marker_in_the_square_corner_is_hidden_on_a_round_map() {
+        let mut view = north_up();
+        let corner = marker([63.0, 63.0]);
+        assert_eq!(placed(&view, std::slice::from_ref(&corner)).len(), 1);
+        view.round = true;
+        assert!(placed(&view, std::slice::from_ref(&corner)).is_empty());
+        let mut clamped = corner;
+        clamped.clamp_to_edge = true;
+        let out = placed(&view, &[clamped]);
+        assert_eq!(out.len(), 1);
+        let d = (out[0].dx * out[0].dx + out[0].dy * out[0].dy).sqrt();
+        assert!((d - 62.5).abs() < 1e-3);
+        assert!(out[0].dx > 0.0 && out[0].dy > 0.0);
+    }
+
+    #[test]
+    fn another_dimension_hides_and_none_follows_the_player() {
+        let view = north_up();
+        let mut other = marker([0.0, 0.0]);
+        other.dimension = Some("minecraft:the_nether".into());
+        other.clamp_to_edge = true;
+        assert!(placed(&view, &[other]).is_empty());
+        assert_eq!(placed(&view, &[marker([0.0, 0.0])]).len(), 1);
+        let nether = place_markers(
+            &view,
+            SIZE as f32,
+            "minecraft:the_nether",
+            &[marker([0.0, 0.0])],
+        );
+        assert_eq!(nether.len(), 1);
+    }
+
+    #[test]
+    fn non_finite_positions_draw_nothing() {
+        let view = north_up();
+        assert!(placed(&view, &[marker([f64::NAN, 0.0])]).is_empty());
+        assert!(placed(&view, &[marker([0.0, f64::INFINITY])]).is_empty());
+    }
+
+    #[test]
+    fn caps_and_label_truncation_hold_and_push_order_is_kept() {
+        let view = north_up();
+        let mut markers: Vec<_> = (0..70)
+            .map(|i| {
+                let mut m = marker([f64::from(i), 0.0]);
+                m.label = format!("m{i}");
+                m
+            })
+            .collect();
+        markers[0].label = "abcdefghijklmnopqrstuvwxyz0123".into();
+        let out = placed(&view, &markers);
+        assert_eq!(out.len(), MAX_MARKERS);
+        assert_eq!(out[0].label, "abcdefghijklmnopqrstuvwx");
+        assert_eq!(out[0].label.chars().count(), MAX_LABEL_CHARS);
+        assert_eq!(out[1].label, "m1");
+        assert_eq!(out[MAX_MARKERS - 1].label, format!("m{}", MAX_MARKERS - 1));
     }
 }

@@ -1173,6 +1173,39 @@ pub struct Minimap {
     pub round: bool,
 }
 
+/// A marker a mod puts on the minimap (`minimap_markers`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct MinimapMarker {
+    /// World position `[x, z]` in blocks; y is not projected.
+    pub at: [f64; 2],
+    /// Dimension id (`minecraft:overworld`); `None` is the player's. Others hide.
+    pub dimension: Option<String>,
+    /// Atlas sprite, as `MapDecoration::sprite`; unknown left out, `None` a dot.
+    pub sprite: Option<String>,
+    /// Tint or dot colour as `0xRRGGBB`.
+    pub rgb: u32,
+    /// Short label beside the icon; empty draws none.
+    pub label: String,
+    /// Clamp to the rim when off the map, instead of hiding.
+    pub clamp_to_edge: bool,
+}
+
+impl MinimapMarker {
+    /// A marker at world `[x, z]`, shown in every dimension as a white dot.
+    pub fn new(at: [f64; 2]) -> Self {
+        Self {
+            at,
+            dimension: None,
+            sprite: None,
+            rgb: 0xFF_FFFF,
+            label: String::new(),
+            clamp_to_edge: false,
+        }
+    }
+}
+
 /// An item the panel shows (`panel_items`): its id
 /// (`minecraft:diamond`), a count (1 draws none) and its components beyond
 /// the item's own, in vanilla's item syntax, or "".

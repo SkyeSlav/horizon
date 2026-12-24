@@ -1,0 +1,20 @@
+use super::*;
+
+impl Game<'_> {
+    /// Markers a mod puts on the minimap each frame it is shown. Push
+    /// `mod_api::MinimapMarker`s (a world `[x, z]`, an optional dimension, an
+    /// atlas sprite or a dot, a colour, a short label, and whether to clamp
+    /// to the rim). The engine projects, clips and draws them over the map
+    /// image and under the player arrow and the north letter. A marker for
+    /// another dimension is never drawn; `None` follows the player. A sprite
+    /// the atlas lacks is left out. Non-finite positions draw nothing. The
+    /// engine caps markers per frame and truncates long labels. Asked every
+    /// frame a minimap is shown, so keep it cheap. The map-owning mod needs
+    /// no change: any listening mod may contribute markers.
+    pub(in crate::game) fn native_minimap_markers(
+        &self,
+        markers: &mut Vec<mod_api::MinimapMarker>,
+    ) {
+        self.fire_minimap_markers(markers);
+    }
+}

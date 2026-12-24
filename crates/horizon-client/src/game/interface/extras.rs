@@ -10,7 +10,7 @@ use horizon_client::{
     extras::{Corner, Cps, FpsCounter, fov_target},
     extras_hud::{self, Corners},
     hud::{HudBatch, MINIMAP_SPRITE},
-    minimap::{self, Layer, Minimap, View},
+    minimap::{self, Layer, Minimap, View, place_markers},
 };
 use std::{collections::HashSet, time::Duration};
 use winit::event::MouseButton;
@@ -222,14 +222,19 @@ impl Game<'_> {
             } else {
                 (180.0 + view.yaw, None)
             };
-            let look = extras_hud::MinimapLook {
-                corner: map_corner,
-                size: map_size,
-                image,
-                arrow,
-                north,
+            let collected = self.native_minimap_markers_now();
+            let markers = place_markers(&view, map_size, self.dim.id(), &collected);
+            let look = extras_hud::MinimapMarkersLook {
+                look: extras_hud::MinimapLook {
+                    corner: map_corner,
+                    size: map_size,
+                    image,
+                    arrow,
+                    north,
+                },
+                markers,
             };
-            extras_hud::draw_minimap(batch, atlas, &mut corners, &look);
+            extras_hud::draw_minimap_markers(batch, atlas, &mut corners, &look);
         }
         self.draw_pvp_hud(batch, &mut corners);
         self.native_render_gui_post(batch, &mut corners);

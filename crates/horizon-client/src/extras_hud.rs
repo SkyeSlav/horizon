@@ -4,6 +4,7 @@
 use crate::{
     extras::Corner,
     hud::{HudAtlas, HudBatch, Rect, rgba},
+    minimap::PlacedMarker,
 };
 use horizon_hooks::hud;
 pub use mod_api::client::extras_hud::Corners;
@@ -12,14 +13,21 @@ const BACKGROUND: u32 = 0x7800_0000;
 
 /// How the minimap shows: its corner and side in GUI pixels, its image (an
 /// atlas rect), the player arrow (the map item's decoration sprite) turned
-/// `arrow` degrees clockwise from up, and the rim's N toward `north` when the
-/// map turns.
+/// `arrow` degrees clockwise from up, and the rim's N toward `north` when
+/// the map turns.
 pub struct MinimapLook {
     pub corner: Corner,
     pub size: f32,
     pub image: Rect,
     pub arrow: f32,
     pub north: Option<(f32, f32)>,
+}
+
+/// A minimap look plus the markers drawn over its image and under the
+/// player arrow and the rim's N.
+pub struct MinimapMarkersLook {
+    pub look: MinimapLook,
+    pub markers: Vec<PlacedMarker>,
 }
 #[horizon_mod_api_macros::replaceable]
 pub fn draw_minimap(
@@ -28,16 +36,61 @@ pub fn draw_minimap(
     corners: &mut Corners,
     look: &MinimapLook,
 ) {
+    draw_minimap_markers(
+        batch,
+        atlas,
+        corners,
+        &MinimapMarkersLook {
+            look: MinimapLook {
+                corner: look.corner,
+                size: look.size,
+                image: look.image,
+                arrow: look.arrow,
+                north: look.north,
+            },
+            markers: Vec::new(),
+        },
+    );
+}
+
+#[horizon_mod_api_macros::replaceable]
+pub fn draw_minimap_markers(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    corners: &mut Corners,
+    with_markers: &MinimapMarkersLook,
+) {
     let MinimapLook {
         corner,
         size,
         image,
         arrow,
         north,
-    } = *look;
+    } = with_markers.look;
+    let markers: &[PlacedMarker] = &with_markers.markers;
     let (x, y) = corners.place(corner, size, size);
     batch.rect_uv(x, y, size, size, image, u32::MAX);
     let (cx, cy) = (x + size / 2.0, y + size / 2.0);
+    for marker in markers {
+        let mx = cx + marker.dx;
+        let my = cy + marker.dy;
+        let [_, r, g, b] = marker.rgb.to_be_bytes();
+        let tint = rgba(r, g, b, 255);
+        match marker.sprite.as_deref() {
+            None => {
+                batch.fill(atlas, mx - 1.5, my - 1.5, 3.0, 3.0, tint);
+            }
+            Some(name) => {
+                let Some(sprite) = atlas.gui_lookup(name) else {
+                    continue;
+                };
+                batch.rect_uv(mx - 4.0, my - 4.0, 8.0, 8.0, sprite, tint);
+            }
+        }
+        if !marker.label.is_empty() {
+            batch.text(atlas, &marker.label, mx + 5.0, my - 4.0, tint, true);
+        }
+    }
     if let Some(r) = atlas.sprites.get("map/decorations/player").copied() {
         // MapRenderer's decorations draw the sprite flipped: its arrow
         // points down the texture, so up on screen is half a turn.
