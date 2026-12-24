@@ -30,12 +30,14 @@
 //! with [`advance_angle`], or [`KineticInfo::advanced_angle`] under the
 //! `block_entity_submit` hook's partial tick.
 //!
-//! A mod that already knows two nodes rotate together — a belt between
-//! distant pulleys, a chain drive across a room — states that with
+//! A mod that already knows two nodes rotate together, a belt between
+//! distant pulleys or a chain drive across a room, states that with
 //! [`KineticGraph::link`]: an explicit signed, nonzero, finite ratio.
 //! The solver treats the link like any other edge for speed, stress and
-//! conflicts. Discovering such links by walking the world is out of
-//! scope here.
+//! conflicts. A pulley or other block that knows its partner answers
+//! [`KineticHandler::kinetic_links`]; [`kinetic_graph_at`] follows those
+//! statements, so any reader of [`KINETIC`] joins a network that
+//! adjacency alone would leave split.
 //!
 //! Out of scope here, by design: gearboxes, clutches and other Create
 //! transmission blocks that are not a stated graph link (a mod models
@@ -161,6 +163,29 @@ impl KineticNode {
         } else {
             1.0
         }
+    }
+}
+
+/// A belt or chain statement from one kinetic node: the partner block and
+/// the signed ratio that turns this node's speed into the partner's
+/// (`partner speed = this node's speed * ratio`). The world walk follows
+/// these statements so a reader of [`KINETIC`] can join a network that
+/// adjacency alone would leave split.
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct KineticLink {
+    /// The partner block's position.
+    pub partner: [i32; 3],
+    /// Partner speed is this node's speed times `ratio`. Must be nonzero
+    /// and finite; the walk skips a statement that is not.
+    pub ratio: f32,
+}
+
+impl KineticLink {
+    /// A statement that the node at this block is belted or chained to
+    /// `partner` at `ratio`.
+    pub const fn new(partner: [i32; 3], ratio: f32) -> Self {
+        Self { partner, ratio }
     }
 }
 
@@ -348,6 +373,9 @@ pub struct KineticGraph {
     /// Belt and chain links: for each endpoint, the partner and how this
     /// node's speed becomes the partner's.
     links: BTreeMap<[i32; 3], BTreeMap<[i32; 3], LinkStep>>,
+    /// Positions whose discovered both-ends statements were not
+    /// reciprocals: the component they sit in resolves as conflicted.
+    discovery_conflicts: BTreeSet<[i32; 3]>,
 }
 
 impl KineticGraph {
@@ -396,6 +424,7 @@ impl KineticGraph {
                 self.unlink_from(partner, pos);
             }
         }
+        self.discovery_conflicts.remove(&pos);
         self.nodes.remove(&pos)
     }
 
@@ -403,6 +432,7 @@ impl KineticGraph {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.links.clear();
+        self.discovery_conflicts.clear();
     }
 
     /// Links the existing nodes at `from` and `to` with a signed speed
@@ -572,6 +602,12 @@ impl KineticGraph {
                 }
             }
         }
+        if component
+            .iter()
+            .any(|at| self.discovery_conflicts.contains(at))
+        {
+            conflicted = true;
+        }
         let over_stressed = stress_impact > stress_capacity;
         let signed_speed_rpm = if powered && !conflicted && !over_stressed {
             assigned.get(&pos).copied().unwrap_or(0.0)
@@ -621,6 +657,15 @@ pub trait KineticHandler: Send + Sync {
     /// The node this block contributes to its network, or `None` for a
     /// block outside every network.
     fn kinetic(&self, host: &mut dyn ServerHost) -> Option<KineticNode>;
+
+    /// Belt or chain partners of the node [`kinetic`](KineticHandler::kinetic)
+    /// answers, each with the signed ratio that turns this node's speed
+    /// into the partner's. The default is no links, so existing handlers
+    /// compile unchanged. [`kinetic_graph_at`] follows these statements.
+    fn kinetic_links(&self, host: &mut dyn ServerHost) -> Vec<KineticLink> {
+        let _ = host;
+        Vec::new()
+    }
 }
 
 /// Rotation, as NeoForge 26.3's block capabilities answer one side of a
@@ -662,9 +707,10 @@ impl KineticHandler for FixedKineticHandler {
 
 /// Builds the kinetic network connected to `pos` in `level` by walking
 /// the [`KINETIC`] capability over its neighbours (shaft by shaft, cog by
-/// cog): `None` when no provider answers a node at `pos`. The graph is
-/// built fresh per call; keep and refresh it in Part state for a network
-/// read every tick (see the module documentation).
+/// cog) and over each node's [`KineticLink`] partners: `None` when no
+/// provider answers a node at `pos`. The graph is built fresh per call;
+/// keep and refresh it in Part state for a network read every tick (see
+/// the module documentation).
 pub fn kinetic_graph_at(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -673,11 +719,15 @@ pub fn kinetic_graph_at(
     let mut graph = KineticGraph::new();
     let mut seen: BTreeSet<[i32; 3]> = BTreeSet::from([pos]);
     let mut queue = VecDeque::from([pos]);
+    let mut statements: Vec<([i32; 3], [i32; 3], f32)> = Vec::new();
     while let Some(at) = queue.pop_front() {
-        let node = level
-            .capability(host, &KINETIC, at, None)
-            .and_then(|handler| handler.kinetic(host));
-        let Some(node) = node else {
+        let Some(handler) = level.capability(host, &KINETIC, at, None) else {
+            if at == pos {
+                return None;
+            }
+            continue;
+        };
+        let Some(node) = handler.kinetic(host) else {
             if at == pos {
                 return None;
             }
@@ -690,8 +740,57 @@ pub fn kinetic_graph_at(
                 queue.push_back(next);
             }
         }
+        for link in handler.kinetic_links(host) {
+            if link.partner == at || !link.ratio.is_finite() || link.ratio == 0.0 {
+                continue;
+            }
+            statements.push((at, link.partner, link.ratio));
+            if seen.insert(link.partner) {
+                queue.push_back(link.partner);
+            }
+        }
     }
+    apply_discovered_links(&mut graph, &statements);
     Some(graph)
+}
+
+/// Whether `from_to` and `to_from` are reciprocals within the linked
+/// solver's relative tolerance.
+fn ratios_reciprocal(from_to: f32, to_from: f32) -> bool {
+    let product = from_to * to_from;
+    product.is_finite() && !link_disagrees(product, 1.0)
+}
+
+/// Applies walk-recorded belt statements with [`KineticGraph::link`].
+/// A pair stated from both ends applies once; non-reciprocal ratios mark
+/// the built graph conflicted. Invalid statements and missing partners
+/// are skipped.
+fn apply_discovered_links(graph: &mut KineticGraph, statements: &[([i32; 3], [i32; 3], f32)]) {
+    let mut pairs: BTreeMap<([i32; 3], [i32; 3]), Vec<([i32; 3], [i32; 3], f32)>> = BTreeMap::new();
+    for &(from, to, ratio) in statements {
+        let key = if from <= to { (from, to) } else { (to, from) };
+        pairs.entry(key).or_default().push((from, to, ratio));
+    }
+    for ((a, b), stated) in pairs {
+        if !graph.contains(a) || !graph.contains(b) {
+            continue;
+        }
+        let forward = stated.iter().find(|(from, to, _)| *from == a && *to == b);
+        let reverse = stated.iter().find(|(from, to, _)| *from == b && *to == a);
+        let (from, to, ratio) = match (forward, reverse) {
+            (Some(&first), Some(&(_, _, reverse_ratio))) => {
+                if !ratios_reciprocal(first.2, reverse_ratio) {
+                    graph.discovery_conflicts.insert(a);
+                    graph.discovery_conflicts.insert(b);
+                }
+                first
+            }
+            (Some(&first), None) => first,
+            (None, Some(&first)) => first,
+            (None, None) => continue,
+        };
+        let _ = graph.link(from, to, ratio);
+    }
 }
 
 /// The network connected to `pos` in `level`, resolved (see
@@ -885,6 +984,7 @@ mod tests {
         assert_eq!(handler.kinetic(&mut host), Some(node));
         assert_eq!(handler.node(), node);
         assert!(!node.is_source());
+        assert!(handler.kinetic_links(&mut host).is_empty());
     }
 
     #[test]
@@ -1193,5 +1293,445 @@ mod tests {
             KineticNode::shaft(Direction::East).generating(-64.0 * slow, 100.0),
         );
         assert!(!plain.resolve_at([0, 0, 0]).expect("source").conflicted);
+    }
+
+    struct LinkedKinetic {
+        node: KineticNode,
+        links: Vec<KineticLink>,
+    }
+
+    impl KineticHandler for LinkedKinetic {
+        fn kinetic(&self, _: &mut dyn ServerHost) -> Option<KineticNode> {
+            Some(self.node)
+        }
+        fn kinetic_links(&self, _: &mut dyn ServerHost) -> Vec<KineticLink> {
+            self.links.clone()
+        }
+    }
+
+    struct KineticProvider;
+
+    impl crate::BlockCapabilityProvider<dyn KineticHandler> for KineticProvider {
+        fn provide(
+            &self,
+            _: &mut dyn ServerHost,
+            at: crate::BlockSide,
+        ) -> Option<Box<dyn KineticHandler>> {
+            WALK.with(|world| {
+                let mut world = world.borrow_mut();
+                world.queried.insert(at.pos);
+                world.blocks.get(&at.pos).map(|block| {
+                    Box::new(LinkedKinetic {
+                        node: block.node,
+                        links: block.links.clone(),
+                    }) as Box<dyn KineticHandler>
+                })
+            })
+        }
+    }
+
+    struct WalkProviders;
+
+    impl crate::parts::CapabilitiesCapabilityProviders for WalkProviders {
+        fn provided(&self, by: crate::ProvidedBy, name: &str) -> bool {
+            matches!(by, crate::ProvidedBy::Block) && name == KINETIC.name
+        }
+        fn block_capability_names(&self) -> Vec<String> {
+            vec![KINETIC.name.to_owned()]
+        }
+        fn block_capability_proxyable(&self, _: &str) -> bool {
+            false
+        }
+        fn block_capability_proxyable_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn mods_switched(&self) -> u64 {
+            0
+        }
+    }
+
+    impl crate::parts::BlocksCapabilityProviders for WalkProviders {
+        fn block_provider(
+            &self,
+            name: &str,
+            _: Option<crate::BlockEntityTypeKey>,
+            _: Option<crate::BlockKey>,
+            index: &mut u32,
+        ) -> Option<(crate::BlockProviderOf, &'static str, bool)> {
+            if name != KINETIC.name || *index > 0 {
+                return None;
+            }
+            *index += 1;
+            Some((
+                crate::BlockProviderOf::KineticHandler(std::sync::Arc::new(KineticProvider)),
+                "testmod",
+                false,
+            ))
+        }
+    }
+
+    impl crate::parts::ItemsCapabilityProviders for WalkProviders {
+        fn item_provider(
+            &self,
+            _: &str,
+            _: crate::ItemKey,
+            _: &mut u32,
+        ) -> Option<(crate::ItemProviderOf, &'static str, bool)> {
+            None
+        }
+        fn place_provider(
+            &self,
+            _: &str,
+        ) -> Option<(std::sync::Arc<dyn crate::PlaceProvider>, &'static str)> {
+            None
+        }
+    }
+
+    impl crate::parts::EntitiesCapabilityProviders for WalkProviders {
+        fn entity_provider(
+            &self,
+            _: &str,
+            _: &str,
+            _: &mut u32,
+        ) -> Option<(crate::EntityProviderOf, &'static str, bool)> {
+            None
+        }
+    }
+
+    impl crate::parts::DefaultCapabilitiesCapabilityProviders for WalkProviders {
+        fn block_container(&self, _: &str) -> Option<crate::ModContainer> {
+            None
+        }
+        fn block_fluids(&self, _: &str) -> Option<crate::ModFluidTanks> {
+            None
+        }
+        fn block_energy(&self, _: &str) -> Option<crate::ModEnergyBuffer> {
+            None
+        }
+        fn block_container_keeps_contents(&self, _: &str) -> bool {
+            false
+        }
+        fn block_container_facing(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn block_energy_facing(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn item_container_provider(
+            &self,
+            _: &str,
+            _: &mut u32,
+        ) -> Option<std::sync::Arc<dyn crate::ItemContainerProvider>> {
+            None
+        }
+    }
+
+    impl crate::CapabilityProviders for WalkProviders {}
+
+    static WALK_PROVIDERS: WalkProviders = WalkProviders;
+
+    struct WalkHost {
+        level: LevelRef,
+    }
+
+    impl crate::Host for WalkHost {
+        fn backend(&self) -> Option<crate::BackendRef<'_>> {
+            Some(crate::BackendRef::of(self))
+        }
+        fn capability_providers(&self) -> &'static dyn crate::CapabilityProviders {
+            &WALK_PROVIDERS
+        }
+    }
+    impl crate::ServerHost for WalkHost {
+        fn backend_mut(&mut self) -> Option<crate::BackendMutRef<'_>> {
+            Some(crate::BackendMutRef::of(self))
+        }
+    }
+    impl crate::Backend for WalkHost {}
+    impl crate::BackendMut for WalkHost {}
+    impl crate::prelude::LevelsClientBackend for WalkHost {}
+    impl crate::prelude::LevelsBackend for WalkHost {
+        fn level_in_place(&self, level: LevelRef) -> bool {
+            level == self.level
+        }
+        fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<crate::BlockKey> {
+            if level != self.level {
+                return None;
+            }
+            WALK.with(|world| {
+                world
+                    .borrow()
+                    .blocks
+                    .contains_key(&pos)
+                    .then_some(crate::BlockKey(1))
+            })
+        }
+    }
+    crate::impl_host_areas!(WalkHost);
+    crate::impl_server_host_areas!(WalkHost);
+    crate::impl_backend_areas!(WalkHost, except(levels));
+    crate::impl_backend_mut_areas!(WalkHost);
+
+    #[derive(Clone)]
+    struct WalkBlock {
+        node: KineticNode,
+        links: Vec<KineticLink>,
+    }
+
+    struct WalkWorld {
+        blocks: BTreeMap<[i32; 3], WalkBlock>,
+        queried: BTreeSet<[i32; 3]>,
+    }
+
+    thread_local! {
+        static WALK: std::cell::RefCell<WalkWorld> = const {
+            std::cell::RefCell::new(WalkWorld {
+                blocks: BTreeMap::new(),
+                queried: BTreeSet::new(),
+            })
+        };
+    }
+
+    fn walk_level() -> LevelRef {
+        LevelRef::new(crate::WorldEpoch::new(1), crate::DimensionKey::OVERWORLD)
+    }
+
+    fn reset_walk(blocks: &[([i32; 3], KineticNode, Vec<KineticLink>)]) -> WalkHost {
+        WALK.with(|world| {
+            let mut world = world.borrow_mut();
+            world.blocks.clear();
+            world.queried.clear();
+            for (pos, node, links) in blocks {
+                world.blocks.insert(
+                    *pos,
+                    WalkBlock {
+                        node: *node,
+                        links: links.clone(),
+                    },
+                );
+            }
+        });
+        WalkHost {
+            level: walk_level(),
+        }
+    }
+
+    fn queried_positions() -> BTreeSet<[i32; 3]> {
+        WALK.with(|world| world.borrow().queried.clone())
+    }
+
+    fn motor() -> KineticNode {
+        KineticNode::shaft(Direction::East).generating(64.0, 100.0)
+    }
+
+    fn pulley() -> KineticNode {
+        KineticNode::shaft(Direction::East)
+    }
+
+    fn mill() -> KineticNode {
+        KineticNode::shaft(Direction::East).consuming(20.0)
+    }
+
+    #[test]
+    fn a_belted_motor_resolves_the_same_from_either_end() {
+        let mut host = reset_walk(&[
+            (
+                [0, 0, 0],
+                motor().consuming(10.0),
+                vec![KineticLink::new([6, 0, 0], 1.0)],
+            ),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+            ([7, 0, 0], mill(), Vec::new()),
+        ]);
+        let level = host.level;
+        let near = kinetic_info_at(&mut host, level, [0, 0, 0]).expect("the motor");
+        let far = kinetic_info_at(&mut host, level, [7, 0, 0]).expect("the millstone");
+        assert_eq!(near.signed_speed_rpm, 64.0);
+        assert_eq!(far.signed_speed_rpm, 64.0);
+        assert_eq!(near.stress_capacity, 100.0);
+        assert_eq!(far.stress_capacity, 100.0);
+        assert_eq!(near.stress_impact, 30.0);
+        assert_eq!(far.stress_impact, 30.0);
+        assert_eq!(near.node_count, 3);
+        assert_eq!(far.node_count, 3);
+        assert!(near.powered);
+        assert!(far.powered);
+        assert!(!near.conflicted);
+        assert!(!far.conflicted);
+    }
+
+    #[test]
+    fn a_crossed_discovered_belt_reverses_the_far_side() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], -1.0)]),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], -1.0)]),
+        ]);
+        let level = host.level;
+        assert_eq!(kinetic_speed_at(&mut host, level, [0, 0, 0]), 64.0);
+        assert_eq!(kinetic_speed_at(&mut host, level, [6, 0, 0]), -64.0);
+    }
+
+    #[test]
+    fn a_discovered_ratio_scales_the_far_side() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 2.0)]),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 0.5)]),
+        ]);
+        let level = host.level;
+        assert_eq!(kinetic_speed_at(&mut host, level, [0, 0, 0]), 64.0);
+        assert_eq!(kinetic_speed_at(&mut host, level, [6, 0, 0]), 128.0);
+        let far = kinetic_info_at(&mut host, level, [6, 0, 0]).expect("the far pulley");
+        assert_eq!(far.node_count, 2);
+        assert!(!far.conflicted);
+    }
+
+    #[test]
+    fn a_both_ends_statement_applies_once() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)]),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+        ]);
+        let level = host.level;
+        let graph = kinetic_graph_at(&mut host, level, [0, 0, 0]).expect("the walk");
+        assert_eq!(graph.resolve_at([6, 0, 0]).expect("far").node_count, 2);
+        assert_eq!(graph.speed_at([6, 0, 0]), 64.0);
+        assert!(!graph.resolve_at([0, 0, 0]).expect("near").conflicted);
+    }
+
+    #[test]
+    fn non_reciprocal_both_ends_statements_conflict_from_both_ends() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 2.0)]),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 2.0)]),
+        ]);
+        let level = host.level;
+        for pos in [[0, 0, 0], [6, 0, 0]] {
+            let info = kinetic_info_at(&mut host, level, pos).expect("a pulley");
+            assert!(info.conflicted, "{pos:?}");
+            assert_eq!(info.signed_speed_rpm, 0.0);
+            assert_eq!(info.node_count, 2);
+        }
+    }
+
+    #[test]
+    fn a_missing_partner_leaves_the_reachable_side_alone() {
+        let mut host = reset_walk(&[([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)])]);
+        let level = host.level;
+        let info = kinetic_info_at(&mut host, level, [0, 0, 0]).expect("the motor");
+        assert_eq!(info.node_count, 1);
+        assert_eq!(info.signed_speed_rpm, 64.0);
+        assert!(info.powered);
+        assert!(kinetic_info_at(&mut host, level, [6, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn an_invalid_statement_is_skipped_while_other_links_apply() {
+        let mut host = reset_walk(&[
+            (
+                [0, 0, 0],
+                motor(),
+                vec![
+                    KineticLink::new([0, 0, 0], 1.0),
+                    KineticLink::new([6, 0, 0], f32::NAN),
+                    KineticLink::new([8, 0, 0], 1.0),
+                ],
+            ),
+            ([8, 0, 0], mill(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+        ]);
+        let level = host.level;
+        let near = kinetic_info_at(&mut host, level, [0, 0, 0]).expect("the stating motor");
+        assert_eq!(near.signed_speed_rpm, 64.0);
+        assert_eq!(near.node_count, 2);
+        assert_eq!(near.stress_impact, 20.0);
+        assert!(!near.conflicted);
+        let far = kinetic_info_at(&mut host, level, [8, 0, 0]).expect("the far mill");
+        assert_eq!(far.signed_speed_rpm, 64.0);
+        assert_eq!(far.node_count, 2);
+        assert_eq!(far.stress_impact, 20.0);
+        assert!(!far.conflicted);
+    }
+
+    #[test]
+    fn a_consistent_belt_cycle_terminates_and_resolves() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)]),
+            ([1, 0, 0], pulley(), Vec::new()),
+            ([6, 0, 0], pulley(), vec![KineticLink::new([7, 0, 0], 1.0)]),
+            ([7, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+        ]);
+        let level = host.level;
+        let info = kinetic_info_at(&mut host, level, [1, 0, 0]).expect("the cycle");
+        assert_eq!(info.node_count, 4);
+        assert_eq!(info.signed_speed_rpm, 64.0);
+        assert!(!info.conflicted);
+    }
+
+    #[test]
+    fn an_inconsistent_belt_cycle_conflicts() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), Vec::new()),
+            ([1, 0, 0], pulley(), vec![KineticLink::new([6, 0, 0], 1.0)]),
+            ([6, 0, 0], pulley(), Vec::new()),
+            ([7, 0, 0], pulley(), vec![KineticLink::new([0, 0, 0], -1.0)]),
+        ]);
+        let level = host.level;
+        let info = kinetic_info_at(&mut host, level, [1, 0, 0]).expect("the cycle");
+        assert_eq!(info.node_count, 4);
+        assert!(info.conflicted);
+        assert_eq!(info.signed_speed_rpm, 0.0);
+    }
+
+    #[test]
+    fn disagreeing_sources_across_a_belt_conflict() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([6, 0, 0], 1.0)]),
+            (
+                [6, 0, 0],
+                KineticNode::shaft(Direction::East).generating(-64.0, 100.0),
+                vec![KineticLink::new([0, 0, 0], 1.0)],
+            ),
+        ]);
+        let level = host.level;
+        for pos in [[0, 0, 0], [6, 0, 0]] {
+            let info = kinetic_info_at(&mut host, level, pos).expect("a source");
+            assert!(info.conflicted, "{pos:?}");
+            assert_eq!(info.signed_speed_rpm, 0.0);
+        }
+    }
+
+    #[test]
+    fn an_adjacency_only_walk_resolves_as_before() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), Vec::new()),
+            ([1, 0, 0], pulley(), Vec::new()),
+            ([2, 0, 0], pulley(), Vec::new()),
+        ]);
+        let level = host.level;
+        let info = kinetic_info_at(&mut host, level, [2, 0, 0]).expect("the far shaft");
+        assert_eq!(info.signed_speed_rpm, 64.0);
+        assert_eq!(info.node_count, 3);
+        assert!(info.powered);
+        assert!(!info.conflicted);
+    }
+
+    #[test]
+    fn a_long_belt_adds_no_lookups_under_the_span() {
+        let mut host = reset_walk(&[
+            ([0, 0, 0], motor(), vec![KineticLink::new([10, 0, 0], 1.0)]),
+            ([10, 0, 0], mill(), vec![KineticLink::new([0, 0, 0], 1.0)]),
+        ]);
+        let level = host.level;
+        let info = kinetic_info_at(&mut host, level, [0, 0, 0]).expect("the motor");
+        assert_eq!(info.node_count, 2);
+        assert_eq!(info.signed_speed_rpm, 64.0);
+        let queried = queried_positions();
+        for x in 2..9 {
+            assert!(
+                !queried.contains(&[x, 0, 0]),
+                "the gap block {x} was queried"
+            );
+        }
+        assert!(queried.contains(&[0, 0, 0]));
+        assert!(queried.contains(&[10, 0, 0]));
     }
 }
