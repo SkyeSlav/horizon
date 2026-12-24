@@ -1,29 +1,30 @@
-//! NeoForge global loot modifiers in the legacy global-list format:
-//! files at `data/<namespace>/loot_modifiers/<name>.json`, enabled and
-//! ordered by `data/neoforge/loot_modifiers/global_loot_modifiers.json`,
-//! with a `conditions` array. NeoForge 26.4's current format (direct
-//! discovery sorted by `priority`, a singular `condition`) is not this
-//! slice; a file carrying those markers is a load error naming the
-//! file, never a modifier silently running without its condition.
+//! NeoForge global loot modifiers (`LootModifierManager`): every
+//! `data/<namespace>/loot_modifiers/<path>.json` is a modifier, applied to
+//! each root roll by `priority`, higher first. NeoForge leaves equal
+//! priorities unordered; here they run in id order.
 //!
 //! The built-in `neoforge:add_table` type rolls another loot table and
-//! appends its items to a root roll. Nested table rolls, including the
-//! table an `add_table` itself rolls, do not run the modifier list again.
+//! appends its items. Modifiers don't run on nested tables, nor on the table
+//! an `add_table` rolls (`getRandomItemsRaw`).
 
 use super::*;
-use serde_json::Value;
-use std::{collections::HashMap, fs, path::Path};
+use std::{borrow::Cow, collections::BTreeMap};
 
-/// One loaded global loot modifier, in the order of the global list.
+/// `IGlobalLootModifier.DEFAULT_PRIORITY`.
+const DEFAULT_PRIORITY: i32 = 1000;
+/// The most modifiers one load keeps: each runs on every root roll.
+const MAX_MODIFIERS: usize = 4096;
+const FOLDER: &str = "loot_modifiers";
+
+/// One loaded global loot modifier.
 #[derive(Clone, Debug)]
 pub struct GlobalLootModifier {
-    /// The modifier's id (`examplemod:pig_ham`).
-    pub id: String,
     /// The file that defined it, for load-error messages.
     pub file: String,
     pub kind: ModifierKind,
-    /// Loot conditions; empty means the modifier always applies.
-    pub conditions: Vec<Value>,
+    pub priority: i32,
+    /// The loot condition a roll must pass; `None` always applies.
+    pub condition: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,53 +33,94 @@ pub enum ModifierKind {
     AddTable { table: String },
 }
 
-/// The ordered global modifier list of one loot-data load.
+/// The modifiers of one loot-data load, in the order they apply.
 #[derive(Clone, Debug, Default)]
 pub struct GlobalLootModifiers {
-    pub entries: Vec<GlobalLootModifier>,
-    /// Per-file load errors from this load, also sent to `log::error`.
-    pub errors: Vec<String>,
+    pub(super) entries: Arc<Vec<GlobalLootModifier>>,
+    /// Per-file load errors from this load, also logged.
+    errors: Arc<Vec<String>>,
 }
 
 impl GlobalLootModifiers {
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    pub fn entries(&self) -> &[GlobalLootModifier] {
+        &self.entries
     }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+    /// Keep the modifiers whose condition `bind` accepts; the others are load errors.
+    pub(super) fn bind(&mut self, mut bind: impl FnMut(&str, &mut Value) -> io::Result<bool>) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let errors = Arc::make_mut(&mut self.errors);
+        Arc::make_mut(&mut self.entries).retain_mut(|modifier| {
+            let Some(condition) = &mut modifier.condition else {
+                return true;
+            };
+            let bound = bind(&format!("loot modifier {}", modifier.file), condition);
+            bound.map_err(|e| report(errors, e.to_string())).is_ok()
+        });
     }
 }
 
-const GLOBAL_LIST_ID: &str = "neoforge:global_loot_modifiers";
-const GLOBAL_LIST_FILE: &str = "data/neoforge/loot_modifiers/global_loot_modifiers.json";
-
-/// Load modifier definitions and the global list from `root`'s `data/` and
-/// `overlay`'s packs. Per-file errors are reported through `log::error` and
-/// do not stop the rest of the list from loading.
+/// Load the modifiers of `root`'s `data/` and `overlay`'s packs, the top
+/// pack's file winning an id. A file that doesn't load is reported and left
+/// out; the others still apply.
 pub fn load(root: &Path, overlay: &PackOverlay, tables: &LootTables) -> GlobalLootModifiers {
     let mut errors = Vec::new();
-    let mut files: HashMap<String, (String, Value)> = HashMap::new();
-    load_modifier_files(root, overlay, &mut files, &mut errors);
-    let list = load_global_list(root, overlay, &mut errors);
-    let mut entries = Vec::new();
-    for id in list {
-        let Some((file, value)) = files.get(&id) else {
-            let (ns, path) = split_id(&id);
-            report(
-                &mut errors,
-                format!(
-                    "global loot modifier {id} is listed but has no file data/{ns}/loot_modifiers/{path}.json"
-                ),
-            );
+    let mut files: BTreeMap<String, Cow<'_, [u8]>> = BTreeMap::new();
+    let data = root.join("data");
+    for ns in crate::json_folder::namespaces(&data) {
+        let Ok(folder) = crate::json_folder::read(&data.join(&ns).join(FOLDER)) else {
             continue;
         };
-        match parse_modifier(&id, file, value, tables) {
-            Ok(modifier) => entries.push(modifier),
-            Err(error) => report(&mut errors, error),
+        for file in folder.files.iter() {
+            let id = format!("{ns}:{}", file.name);
+            if overlay.hides_id(FOLDER, &id) {
+                continue;
+            }
+            match file.bytes() {
+                Ok(bytes) => {
+                    files.insert(id, Cow::Owned(bytes.to_vec()));
+                }
+                Err(e) => report(&mut errors, format!("loot modifier {}: {e}", path_of(&id))),
+            }
         }
     }
-    GlobalLootModifiers { entries, errors }
+    for (id, versions) in overlay.kind(FOLDER) {
+        files.insert(id.to_owned(), Cow::Borrowed(PackOverlay::top(versions)));
+    }
+    let mut entries = Vec::new();
+    for (id, bytes) in files {
+        let file = path_of(&id);
+        let parsed = serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|value| {
+                if !overlay.conditions.allows_id(&value, FOLDER, &id) {
+                    return Ok(None);
+                }
+                parse(&id, &file, &value, tables).map(Some)
+            });
+        match parsed {
+            Ok(modifier) => entries.extend(modifier),
+            Err(e) => report(&mut errors, format!("loot modifier {file}: {e}")),
+        }
+    }
+    // Stable, so equal priorities keep the id order of `files`.
+    entries.sort_by_key(|modifier| std::cmp::Reverse(modifier.priority));
+    if entries.len() > MAX_MODIFIERS {
+        let extra = entries.len() - MAX_MODIFIERS;
+        report(
+            &mut errors,
+            format!("more than {MAX_MODIFIERS} loot modifiers: the last {extra} are left out"),
+        );
+        entries.truncate(MAX_MODIFIERS);
+    }
+    GlobalLootModifiers {
+        entries: Arc::new(entries),
+        errors: Arc::new(errors),
+    }
 }
 
 fn report(errors: &mut Vec<String>, message: String) {
@@ -86,235 +128,85 @@ fn report(errors: &mut Vec<String>, message: String) {
     errors.push(message);
 }
 
-fn split_id(id: &str) -> (&str, &str) {
-    id.split_once(':').unwrap_or(("minecraft", id))
+fn path_of(id: &str) -> String {
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    format!("data/{ns}/{FOLDER}/{path}.json")
 }
 
-fn load_modifier_files(
-    root: &Path,
-    overlay: &PackOverlay,
-    out: &mut HashMap<String, (String, Value)>,
-    errors: &mut Vec<String>,
-) {
-    let data = root.join("data");
-    for ns in crate::json_folder::namespaces(&data) {
-        let dir = data.join(&ns).join("loot_modifiers");
-        let Ok(folder) = crate::json_folder::read(&dir) else {
-            continue;
-        };
-        for file in folder.files.iter() {
-            if file.name == "global_loot_modifiers" && ns == "neoforge" {
-                continue;
-            }
-            let path = format!("loot_modifiers/{}.json", file.name);
-            if overlay.hides(&ns, &path) {
-                continue;
-            }
-            let id = format!("{ns}:{}", file.name);
-            let file_name = format!("data/{ns}/{path}");
-            match file.bytes() {
-                Ok(bytes) => match serde_json::from_slice::<Value>(bytes) {
-                    Ok(value) => {
-                        if overlay.conditions.allows_id(&value, "loot_modifiers", &id) {
-                            out.insert(id, (file_name, value));
-                        }
-                    }
-                    Err(error) => report(errors, format!("loot modifier {file_name}: {error}")),
-                },
-                Err(error) => report(errors, format!("loot modifier {file_name}: {error}")),
-            }
-        }
-    }
-    for (id, files) in overlay.kind("loot_modifiers") {
-        if id == GLOBAL_LIST_ID {
-            continue;
-        }
-        let (ns, path) = split_id(id);
-        let file_name = format!("data/{ns}/loot_modifiers/{path}.json");
-        match serde_json::from_slice::<Value>(PackOverlay::top(files)) {
-            Ok(value) => {
-                if overlay.conditions.allows_id(&value, "loot_modifiers", id) {
-                    out.insert(id.to_owned(), (file_name, value));
-                } else {
-                    out.remove(id);
-                }
-            }
-            Err(error) => {
-                out.remove(id);
-                report(errors, format!("loot modifier {file_name}: {error}"));
-            }
-        }
-    }
-}
-
-/// The global list. Packs layer like tags: each pack's
-/// `global_loot_modifiers.json` is applied in pack order. `"replace": true`
-/// drops earlier entries; otherwise entries append. Modifier definition
-/// files themselves follow loot-table overlay semantics (the top pack's
-/// file for an id wins).
-fn load_global_list(root: &Path, overlay: &PackOverlay, errors: &mut Vec<String>) -> Vec<String> {
-    let mut entries = Vec::new();
-    let path = root
-        .join("data")
-        .join("neoforge")
-        .join("loot_modifiers")
-        .join("global_loot_modifiers.json");
-    if !overlay.hides("neoforge", "loot_modifiers/global_loot_modifiers.json")
-        && let Ok(bytes) = fs::read(&path)
-    {
-        apply_list_file(&bytes, &mut entries, errors);
-    }
-    for (id, files) in overlay.kind("loot_modifiers") {
-        if id == GLOBAL_LIST_ID {
-            for bytes in files {
-                apply_list_file(bytes, &mut entries, errors);
-            }
-        }
-    }
-    entries
-}
-
-fn apply_list_file(bytes: &[u8], entries: &mut Vec<String>, errors: &mut Vec<String>) {
-    let value = match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            report(errors, format!("loot modifier {GLOBAL_LIST_FILE}: {error}"));
-            return;
-        }
-    };
-    let Some(object) = value.as_object() else {
-        report(
-            errors,
-            format!("loot modifier {GLOBAL_LIST_FILE}: root must be an object"),
-        );
-        return;
-    };
-    // Missing `replace` keeps earlier entries, matching the previous valid-file path.
-    let replace = match object.get("replace") {
-        None => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => {
-            report(
-                errors,
-                format!("loot modifier {GLOBAL_LIST_FILE}: \"replace\" must be a bool"),
-            );
-            return;
-        }
-    };
-    // Missing `entries` appends nothing, matching the previous valid-file path.
-    let added = match object.get("entries") {
-        None => Vec::new(),
-        Some(Value::Array(list)) => {
-            let mut added = Vec::with_capacity(list.len());
-            for entry in list {
-                let Some(id) = entry.as_str() else {
-                    report(
-                        errors,
-                        format!(
-                            "loot modifier {GLOBAL_LIST_FILE}: \"entries\" must be an array of strings"
-                        ),
-                    );
-                    return;
-                };
-                added.push(id.to_owned());
-            }
-            added
-        }
-        Some(_) => {
-            report(
-                errors,
-                format!(
-                    "loot modifier {GLOBAL_LIST_FILE}: \"entries\" must be an array of strings"
-                ),
-            );
-            return;
-        }
-    };
-    if replace {
-        entries.clear();
-    }
-    entries.extend(added);
-}
-
-fn parse_modifier(
+/// `LootModifier.codecStart` and the type's own fields.
+fn parse(
     id: &str,
     file: &str,
     value: &Value,
     tables: &LootTables,
 ) -> Result<GlobalLootModifier, String> {
-    let Some(kind) = value.get("type").and_then(Value::as_str) else {
-        return Err(format!("loot modifier {file}: missing \"type\""));
-    };
-    // The current NeoForge format's markers: reading this file as a
-    // legacy modifier would drop its singular condition and run it on
-    // every table, so refuse it by name instead.
-    for marker in ["condition", "priority"] {
-        if value.get(marker).is_some() {
-            return Err(format!(
-                "loot modifier {file}: \"{marker}\" is the current NeoForge format, \
-                 which this slice does not load; use the legacy global list with \"conditions\""
-            ));
-        }
+    if id == "neoforge:global_loot_modifiers" {
+        return Err(
+            "NeoForge no longer reads a list of modifiers: every file in loot_modifiers \
+             applies, ordered by its \"priority\""
+                .into(),
+        );
     }
-    let conditions = match value.get("conditions") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(list)) => list.clone(),
-        Some(_) => {
-            return Err(format!(
-                "loot modifier {file}: \"conditions\" must be an array"
-            ));
-        }
+    let kind = value["type"].as_str().ok_or("missing \"type\"")?;
+    if kind != "neoforge:add_table" {
+        return Err(format!("unknown type {kind}"));
+    }
+    // Skipping the old field would apply the modifier to every table.
+    if value.get("conditions").is_some() {
+        return Err(
+            "\"conditions\" is now one \"condition\" (minecraft:all_of takes several)".into(),
+        );
+    }
+    let condition = value.get("condition").cloned();
+    if condition
+        .as_ref()
+        .is_some_and(|c| !(c.is_object() || c.is_array() || c.is_string()))
+    {
+        return Err("\"condition\" is not a loot condition".into());
+    }
+    let priority = match value.get("priority") {
+        None => DEFAULT_PRIORITY,
+        Some(priority) => priority
+            .as_i64()
+            .and_then(|priority| i32::try_from(priority).ok())
+            .ok_or("\"priority\" is not an integer")?,
     };
-    let kind = match kind {
-        "neoforge:add_table" => {
-            let Some(table) = value.get("table").and_then(Value::as_str) else {
-                return Err(format!("loot modifier {file}: missing \"table\""));
-            };
-            if !tables.contains_key(table) {
-                return Err(format!(
-                    "loot modifier {file}: table {table} does not exist"
-                ));
-            }
-            ModifierKind::AddTable {
-                table: table.to_owned(),
-            }
-        }
-        other => {
-            return Err(format!("loot modifier {file}: unknown type {other}"));
-        }
+    let table = value["table"].as_str().ok_or("missing \"table\"")?;
+    let table = if table.contains(':') {
+        table.to_owned()
+    } else {
+        format!("minecraft:{table}")
     };
+    if !tables.contains_key(&table) {
+        return Err(format!("table {table} does not exist"));
+    }
     Ok(GlobalLootModifier {
-        id: id.to_owned(),
         file: file.to_owned(),
-        kind,
-        conditions,
+        kind: ModifierKind::AddTable { table },
+        priority,
+        condition,
     })
 }
 
-// Re-entrancy guard: modifiers run once per root roll, not per nested table.
-thread_local! {
-    static ROOT_ROLL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// Held for the duration of a root loot roll so nested rolls skip modifiers.
-pub struct RootRollGuard;
-
-impl RootRollGuard {
-    /// Enter a root roll. `None` when a root roll is already running.
-    pub fn enter() -> Option<Self> {
-        ROOT_ROLL.with(|depth| {
-            if depth.get() > 0 {
-                None
-            } else {
-                depth.set(1);
-                Some(Self)
+impl<R: RandomSource> Context<'_, R> {
+    /// The end of a root roll (`LootTable.getRandomItems`): its table id is
+    /// known, and the global modifiers run on what it dropped. A roll that
+    /// threw keeps its stacks and runs no further modifier.
+    pub(super) fn finish_root(&mut self, table: Option<&str>, items: &mut Vec<LootStack>) {
+        self.query.finish(table);
+        let data = self.data;
+        for modifier in data.global_loot_modifiers.entries() {
+            if self.thrown {
+                return;
             }
-        })
-    }
-}
-
-impl Drop for RootRollGuard {
-    fn drop(&mut self) {
-        ROOT_ROLL.with(|depth| depth.set(0));
+            let applies = (modifier.condition.as_ref()).is_none_or(|c| self.condition(c));
+            if !applies || self.thrown {
+                continue;
+            }
+            let ModifierKind::AddTable { table } = &modifier.kind;
+            if let Some(json) = data.tables.get(table) {
+                self.table_raw(table, json, &mut |c, stack| c.data.split(stack, items));
+            }
+        }
     }
 }

@@ -83,17 +83,13 @@ impl LootData {
             thrown: false,
         };
         let mut items = Vec::new();
-        let root = modifiers::RootRollGuard::enter();
-        let finish = |c: &mut Context<'_, R>, items: &mut Vec<LootStack>| {
-            c.table_raw(table, json, &mut |c, stack| c.data.split(stack, items));
-            c.query.finish(Some(table));
-            if root.is_some() {
-                c.apply_global_modifiers(items);
-            }
+        let mut roll = || {
+            c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
+            c.finish_root(Some(table), &mut items);
         };
         match context.place {
-            Some(place) => with_native_loot_place(place.clone(), || finish(&mut c, &mut items)),
-            None => finish(&mut c, &mut items),
+            Some(place) => with_native_loot_place(place.clone(), roll),
+            None => roll(),
         }
         *random = c.random;
         Some(items)

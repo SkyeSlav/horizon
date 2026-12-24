@@ -23,7 +23,7 @@ fn loot_removed_enchantable_preserves_random() {
         {"type":"minecraft:enchant_with_levels","levels":30}]}]}]});
     let mut random = LegacyRandom::new(11);
     let mut expected = random.clone();
-    let drops = ctx(&items, None, &props, "").evaluate_status(&table, &mut random).0;
+    let drops = ctx(&items, None, &props, "").evaluate(&table, &mut random);
     assert_eq!(drops.len(), 1);
     assert!(drops[0].enchantments().is_empty());
     assert_eq!(random.next_long(), expected.next_long());
@@ -60,7 +60,7 @@ fn thrown_enchantment_modifier_stops_the_chain_without_drawing() {
         expected.next_float();
         expected.next_float();
         let mut random = LegacyRandom::new(seed);
-        let drops = ctx(&items, None, &props, "").evaluate_status(&table, &mut random).0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut random);
         assert_eq!(
             drops.iter().map(|d| &*d.item).collect::<Vec<_>>(),
             ["minecraft:diamond_sword"],
@@ -79,7 +79,7 @@ fn plain_sword_control() {
     let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
         "name":"minecraft:diamond_sword","modifier":[
         {"type":"minecraft:enchant_with_levels","levels":30}]}]}]});
-    let drops = ctx(&items, None, &props, "").evaluate_status(&table, &mut LegacyRandom::new(11)).0;
+    let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(11));
     assert_eq!(
         drops[0].enchantments(),
         &[
@@ -109,7 +109,7 @@ fn loot_selection_reads_the_snapshots_primary_answers() {
     let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
         "name":"minecraft:diamond_sword","modifier":[
         {"type":"minecraft:enchant_with_levels","levels":30}]}]}]});
-    let drops = ctx(&items, None, &props, "").evaluate_status(&table, &mut LegacyRandom::new(11)).0;
+    let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(11));
     // The same roll as `plain_sword_control`, without sharpness to choose.
     assert_eq!(drops.len(), 1);
     assert!(

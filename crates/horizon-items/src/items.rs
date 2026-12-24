@@ -613,7 +613,7 @@ pub struct Items {
     /// Whether the block entity type tag table is authoritative.
     pub block_entity_type_tags_available: bool,
     loot: Arc<horizon_world::loot::LootTables>,
-    /// NeoForge global loot modifiers, in global-list order.
+    /// NeoForge global loot modifiers, in the order they apply.
     global_loot_modifiers: horizon_world::loot::GlobalLootModifiers,
     /// `Registries.PREDICATE`: what a table's string condition names, which a
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
@@ -2014,14 +2014,26 @@ impl Items {
         out
     }
 
-    fn roll_block_table_status<R: RandomSource>(
+    #[cfg(test)]
+    fn roll_block_table<R: RandomSource>(
         &self,
         table: &Value,
         block: &str,
         properties: &horizon_world::chunk::BlockProperties,
         roll: BlockLootRoll<'_>,
         random: &mut R,
-    ) -> (Vec<ItemStack>, bool) {
+    ) -> Vec<ItemStack> {
+        self.roll_block_root(None, table, block, properties, roll, random)
+    }
+    fn roll_block_root<R: RandomSource>(
+        &self,
+        id: Option<&str>,
+        table: &Value,
+        block: &str,
+        properties: &horizon_world::chunk::BlockProperties,
+        roll: BlockLootRoll<'_>,
+        random: &mut R,
+    ) -> Vec<ItemStack> {
         let ask = |_: &mut R, id: &str, level: u32| roll.levels.map_or(level, |ask| ask(id, level));
         let ctx = LootContext {
             held: roll.held,
@@ -2032,7 +2044,10 @@ impl Items {
             keep_empty: roll.keep_empty,
             ..LootContext::new(self, block, properties)
         };
-        ctx.evaluate_status(table, random)
+        let mut out = Vec::new();
+        let aborted = ctx.evaluate_into(table, random, &mut out);
+        ctx.finish_root(id, aborted, random, &mut out);
+        out
     }
     /// Evaluate an entity's loot table (`minecraft:entities/<name>`).
     /// Evaluate any loot table by id (e.g. `minecraft:gameplay/chicken_lay`).
@@ -2175,14 +2190,11 @@ impl Items {
             ..LootContext::new(self, "", &empty)
         };
         // LootTable.getRandomItemsRaw visits the table itself first.
-        let root = horizon_world::loot::RootRollGuard::enter();
         NESTED_ROLLS.with(|v| v.borrow_mut().push(id.to_owned()));
-        let (mut out, aborted) = ctx.roll_status(table, random);
-        ctx.query.finish(Some(id));
+        let mut out = Vec::new();
+        let aborted = ctx.roll_into(table, random, &mut out);
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
-        if root.is_some() && !aborted {
-            ctx.apply_global_modifiers(random, &mut out);
-        }
+        ctx.finish_root(Some(id), aborted, random, &mut out);
         Some(out)
     }
     /// The server random sequence a loot table draws from (`random_sequence`):
@@ -2194,13 +2206,13 @@ impl Items {
     }
     fn interact_roll<R: RandomSource>(
         &self,
+        id: &str,
         table: &Value,
         block: &str,
         properties: &horizon_world::chunk::BlockProperties,
         random: &mut R,
-    ) -> (Vec<ItemStack>, bool) {
-        let ctx = LootContext::new(self, block, properties);
-        ctx.roll_status(table, random)
+    ) -> Vec<ItemStack> {
+        LootContext::new(self, block, properties).evaluate_named_root(table, random, id)
     }
     /// `loot_table` drawing from any random (a random sequence).
     pub fn loot_table_from(
@@ -2371,30 +2383,34 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// `LootTable.getRandomItems`: the table's stacks through
     /// `LootTable.createStackSplitter`, so none is larger than its stack size.
     /// The splitter draws nothing from `random`. A nested table entry rolls
-    /// `getRandomItemsRaw` ([`Self::evaluate_status`]), unsplit. The bool is whether
-    /// the roll aborted (see [`Self::evaluate_inner`]).
-    fn roll_status(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
-        let (raw, aborted) = self.evaluate_status(table, random);
-        let mut out = Vec::with_capacity(raw.len());
+    /// `getRandomItemsRaw` ([`Self::evaluate_into`]), unsplit. Appends to `out`; true when the
+    /// roll aborted ([`Self::evaluate_inner`]).
+    fn roll_into(&self, table: &Value, random: &mut R, out: &mut Vec<ItemStack>) -> bool {
+        let mut raw = Vec::new();
+        let aborted = self.evaluate_into(table, random, &mut raw);
         for stack in raw {
             // A `minecraft:dynamic` marker becomes the dynamic drops later, whatever its count.
             if stack.item.starts_with(DYNAMIC) {
                 out.push(stack);
             } else {
-                split_stack(self.items, stack, &mut out);
+                split_stack(self.items, stack, out);
             }
         }
-        (out, aborted)
+        aborted
     }
-    /// `LootTable.getRandomItemsRaw`. The bool is whether the roll aborted.
-    fn evaluate_status(&self, table: &Value, random: &mut R) -> (Vec<ItemStack>, bool) {
+    #[cfg(test)]
+    fn evaluate(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
         let mut out = Vec::new();
+        self.evaluate_into(table, random, &mut out);
+        out
+    }
+    /// `LootTable.getRandomItemsRaw`, appended to `out`; true when the roll aborted.
+    fn evaluate_into(&self, table: &Value, random: &mut R, out: &mut Vec<ItemStack>) -> bool {
         let mut sink = |_random: &mut R, stack: ItemStack, _emitted: bool| -> bool {
             out.push(stack);
             false
         };
-        let aborted = self.evaluate_inner(table, random, &mut sink);
-        (out, aborted)
+        self.evaluate_inner(table, random, &mut sink)
     }
     /// `LootTable.getRandomItemsRaw` into `sink`: each stack goes to the
     /// sink as soon as this table's pool and table modifiers have run on
@@ -2404,7 +2420,7 @@ impl<R: RandomSource> LootContext<'_, R> {
     /// stay sunk (including a nested table's pre-throw stacks, with their
     /// modifiers applied), the throwing stack is discarded, and no later
     /// pool or roll draws -- the partial result stands in for the
-    /// exception, which `evaluate_status`'s callers cannot receive.
+    /// exception, which `evaluate_into`'s callers cannot receive.
     fn evaluate_inner(&self, table: &Value, random: &mut R, sink: &mut LootSink<'_, R>) -> bool {
         let ctx = self;
         for pool in table["pools"].as_array().into_iter().flatten() {
@@ -5189,20 +5205,16 @@ mod tests {
         ];
         let props = horizon_world::chunk::BlockProperties::new();
         let mut random = LegacyRandom::new(5);
-        let block = items
-            .roll_block_table_status(
-                &table,
-                "minecraft:stone",
-                &props,
-                BlockLootRoll::default(),
-                &mut random,
-            )
-            .0;
+        let block = items.roll_block_table(
+            &table,
+            "minecraft:stone",
+            &props,
+            BlockLootRoll::default(),
+            &mut random,
+        );
         assert_eq!(summary(items.split_stacks(block)), expected);
         let mut unsplit = LegacyRandom::new(5);
-        let _ = ctx(&items, None, &props, "minecraft:stone")
-            .evaluate_status(&table, &mut unsplit)
-            .0;
+        let _ = ctx(&items, None, &props, "minecraft:stone").evaluate(&table, &mut unsplit);
         // The last pool's chance draws: the random has moved on, as far as unsplit.
         assert_ne!(random.clone().next_long(), LegacyRandom::new(5).next_long());
         assert_eq!(random.next_long(), unsplit.next_long());
@@ -5802,10 +5814,7 @@ mod tests {
         let table = json!({"pools":[{"rolls":1,"condition":condition,"entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}]});
         let unbound = ctx(&items, None, &properties, "minecraft:stone");
         assert_eq!(
-            unbound
-                .evaluate_status(&table, &mut LegacyRandom::new(79))
-                .0
-                .len(),
+            unbound.evaluate(&table, &mut LegacyRandom::new(79)).len(),
             1
         );
         for value in [Some(false), Some(true), None] {
@@ -5815,10 +5824,7 @@ mod tests {
                 ..ctx(&items, None, &properties, "minecraft:stone")
             };
             assert_eq!(
-                bound
-                    .evaluate_status(&table, &mut LegacyRandom::new(79))
-                    .0
-                    .len(),
+                bound.evaluate(&table, &mut LegacyRandom::new(79)).len(),
                 usize::from(value.unwrap_or(true))
             );
         }
@@ -6094,8 +6100,7 @@ mod tests {
         let mut random = LegacyRandom::new(7);
         let mut drops = |condition: Value, block: &str| {
             ctx(&items, None, &props, block)
-                .evaluate_status(&table(condition), &mut random)
-                .0
+                .evaluate(&table(condition), &mut random)
                 .len()
         };
         assert_eq!(drops(json!({"type":"mymod:always"}), "minecraft:stone"), 0);
@@ -6275,18 +6280,14 @@ mod tests {
             "modifier":[{"type":"mymod:duplicate","factor":2}]}]});
         let mut a = LegacyRandom::new(100);
         let mut b = LegacyRandom::new(100);
-        let _ = ctx(&items, None, &props, "minecraft:stone")
-            .evaluate_status(&vanilla, &mut a)
-            .0;
+        let _ = ctx(&items, None, &props, "minecraft:stone").evaluate(&vanilla, &mut a);
         let expected: Vec<i64> = (0..5).map(|_| b.next_long()).collect();
         let got: Vec<i64> = (0..5).map(|_| a.next_long()).collect();
         assert_eq!(got, expected, "a vanilla table shifted the random");
 
         let mut c = LegacyRandom::new(100);
         let mut d = LegacyRandom::new(100);
-        let drops = ctx(&items, None, &props, "minecraft:stone")
-            .evaluate_status(&modded, &mut c)
-            .0;
+        let drops = ctx(&items, None, &props, "minecraft:stone").evaluate(&modded, &mut c);
         let _ = d.next_long(); // the hook's seed
         let expected: Vec<i64> = (0..5).map(|_| d.next_long()).collect();
         let got: Vec<i64> = (0..5).map(|_| c.next_long()).collect();
@@ -6309,8 +6310,7 @@ mod tests {
         let total: u32 = (0..n)
             .map(|_| {
                 ctx(&items, Some(&pick), &props, "minecraft:diamond_ore")
-                    .evaluate_status(&ore, &mut random)
-                    .0
+                    .evaluate(&ore, &mut random)
                     .iter()
                     .map(|s| s.count)
                     .sum::<u32>()
@@ -6321,14 +6321,12 @@ mod tests {
         assert!((mean - 2.2).abs() < 0.05, "{mean}");
         let mut silk = ItemStack::new("minecraft:diamond_pickaxe", 1);
         silk.enchant("minecraft:silk_touch", 1);
-        let drops = ctx(&items, Some(&silk), &props, "minecraft:diamond_ore")
-            .evaluate_status(&ore, &mut random)
-            .0;
+        let drops =
+            ctx(&items, Some(&silk), &props, "minecraft:diamond_ore").evaluate(&ore, &mut random);
         assert_eq!(&*drops[0].item, "minecraft:diamond_ore");
         let plain = ItemStack::new("minecraft:diamond_pickaxe", 1);
-        let drops = ctx(&items, Some(&plain), &props, "minecraft:diamond_ore")
-            .evaluate_status(&ore, &mut random)
-            .0;
+        let drops =
+            ctx(&items, Some(&plain), &props, "minecraft:diamond_ore").evaluate(&ore, &mut random);
         assert_eq!((&*drops[0].item, drops[0].count), ("minecraft:diamond", 1));
         // Looting III adds level x uniform(0, 1) on player kills.
         let flesh = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:rotten_flesh","modifier":[
@@ -6339,8 +6337,7 @@ mod tests {
         let looted: u32 = (0..n)
             .map(|_| {
                 ctx(&items, Some(&sword), &props, "")
-                    .evaluate_status(&flesh, &mut random)
-                    .0
+                    .evaluate(&flesh, &mut random)
                     .iter()
                     .map(|s| s.count)
                     .sum::<u32>()
@@ -6349,8 +6346,7 @@ mod tests {
         let base: u32 = (0..n)
             .map(|_| {
                 ctx(&items, None, &props, "")
-                    .evaluate_status(&flesh, &mut random)
-                    .0
+                    .evaluate(&flesh, &mut random)
                     .iter()
                     .map(|s| s.count)
                     .sum::<u32>()
@@ -6361,15 +6357,13 @@ mod tests {
         let leaves = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:table_bonus","enchantment":"minecraft:fortune","chances":[0.0,0.0,0.0,1.0]}],"entries":[{"type":"minecraft:item","name":"minecraft:apple"}]}]});
         assert_eq!(
             ctx(&items, Some(&pick), &props, "minecraft:oak_leaves")
-                .evaluate_status(&leaves, &mut random)
-                .0
+                .evaluate(&leaves, &mut random)
                 .len(),
             1
         );
         assert!(
             ctx(&items, Some(&plain), &props, "minecraft:oak_leaves")
-                .evaluate_status(&leaves, &mut random)
-                .0
+                .evaluate(&leaves, &mut random)
                 .is_empty()
         );
     }
@@ -6380,9 +6374,7 @@ mod tests {
         let props = horizon_world::chunk::BlockProperties::new();
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:splash_potion",
             "modifier":{"type":"minecraft:set_potion","id":"minecraft:fire_resistance"}}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         assert_eq!(drops.len(), 1);
         assert_eq!(&*drops[0].item, "minecraft:splash_potion");
         assert_eq!(drops[0].potion(), Some("minecraft:fire_resistance"));
@@ -6401,9 +6393,7 @@ mod tests {
         for options in [json!("#test"), json!("#:test")] {
             let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:potion",
                 "modifier":{"type":"minecraft:set_random_potion","options":options}}]}]});
-            let drops = ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0;
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert_eq!(drops[0].potion(), Some("minecraft:fire_resistance"));
         }
     }
@@ -6425,16 +6415,11 @@ mod tests {
             ..ctx(&items, None, &props, "")
         };
         let count = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bone","modifier":[{"type":"minecraft:enchanted_count_increase","count":2.0,"enchantment":"minecraft:looting"}]}]}]});
-        let got = answered
-            .evaluate_status(&count, &mut LegacyRandom::new(7))
-            .0;
+        let got = answered.evaluate(&count, &mut LegacyRandom::new(7));
         assert_eq!(got[0].count, 7);
         let chance = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:random_chance_with_enchanted_bonus","enchantment":"minecraft:looting","unenchanted_chance":0.0,"enchanted_chance":1.0}],"entries":[{"type":"minecraft:item","name":"minecraft:bone"}]}]});
         assert_eq!(
-            answered
-                .evaluate_status(&chance, &mut LegacyRandom::new(7))
-                .0
-                .len(),
+            answered.evaluate(&chance, &mut LegacyRandom::new(7)).len(),
             1
         );
         let looting = ("minecraft:looting".to_owned(), 0);
@@ -6446,15 +6431,12 @@ mod tests {
         let table = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:random_chance_with_enchanted_bonus","enchantment":"minecraft:looting","unenchanted_chance":0.5,"enchanted_chance":0.5}],"entries":[{"type":"minecraft:item","name":"minecraft:bone","modifier":[{"type":"minecraft:enchanted_count_increase","count":{"type":"minecraft:uniform","min":0.0,"max":3.0},"enchantment":"minecraft:looting"}]}]}]});
         for seed in 0..16 {
             let (mut plain, mut asked) = (LegacyRandom::new(seed), LegacyRandom::new(seed));
-            let expected = ctx(&items, Some(&sword), &props, "")
-                .evaluate_status(&table, &mut plain)
-                .0;
+            let expected = ctx(&items, Some(&sword), &props, "").evaluate(&table, &mut plain);
             let got = LootContext {
                 entity_levels: Some(&same),
                 ..ctx(&items, Some(&sword), &props, "")
             }
-            .evaluate_status(&table, &mut asked)
-            .0;
+            .evaluate(&table, &mut asked);
             assert_eq!(
                 got.iter().map(|s| s.count).collect::<Vec<_>>(),
                 expected.iter().map(|s| s.count).collect::<Vec<_>>()
@@ -6478,7 +6460,7 @@ mod tests {
         };
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bone","modifier":[{"type":"minecraft:enchanted_count_increase","count":1.0,"enchantment":"minecraft:looting"}]}]}]});
         let mut random = LegacyRandom::new(7);
-        context.evaluate_status(&table, &mut random);
+        context.evaluate(&table, &mut random);
         let mut expected = LegacyRandom::new(7);
         expected.next_int();
         assert_eq!(random.next_long(), expected.next_long());
@@ -6495,14 +6477,11 @@ mod tests {
             ..ctx(&items, None, &props, "")
         };
         let count = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bone","modifier":[{"type":"minecraft:enchanted_count_increase","count":2.0,"enchantment":"minecraft:looting"}]}]}]});
-        let got = context.evaluate_status(&count, &mut LegacyRandom::new(7)).0;
+        let got = context.evaluate(&count, &mut LegacyRandom::new(7));
         assert_eq!(got[0].count, 1 + 2 * MAX_LOOT_LEVEL as u32);
         let squared = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:random_chance_with_enchanted_bonus","enchantment":"minecraft:looting","unenchanted_chance":0.0,"enchanted_chance":{"type":"minecraft:levels_squared","added":0.0}}],"entries":[{"type":"minecraft:item","name":"minecraft:bone"}]}]});
         assert_eq!(
-            context
-                .evaluate_status(&squared, &mut LegacyRandom::new(7))
-                .0
-                .len(),
+            context.evaluate(&squared, &mut LegacyRandom::new(7)).len(),
             1
         );
     }
@@ -6517,18 +6496,16 @@ mod tests {
             3
         };
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bone","modifier":[{"type":"minecraft:enchanted_count_increase","enchantment":"minecraft:looting","count":2.0}]}]}]});
-        let drops = items
-            .roll_block_table_status(
-                &table,
-                "minecraft:stone",
-                &props,
-                BlockLootRoll {
-                    levels: Some(&levels),
-                    ..Default::default()
-                },
-                &mut LegacyRandom::new(7),
-            )
-            .0;
+        let drops = items.roll_block_table(
+            &table,
+            "minecraft:stone",
+            &props,
+            BlockLootRoll {
+                levels: Some(&levels),
+                ..Default::default()
+            },
+            &mut LegacyRandom::new(7),
+        );
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].count, 1);
         assert_eq!(reads.get(), 0);
@@ -6549,7 +6526,7 @@ mod tests {
         };
         let table = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:table_bonus","enchantment":"minecraft:fortune","chances":[0.0,0.0,0.0,1.0]}],"entries":[{"type":"minecraft:item","name":"minecraft:bone"}]}]});
         let mut random = LegacyRandom::new(7);
-        assert!(context.evaluate_status(&table, &mut random).0.is_empty());
+        assert!(context.evaluate(&table, &mut random).is_empty());
         assert_eq!(reads.get(), 0);
         let mut expected = LegacyRandom::new(7);
         expected.next_float();
@@ -6578,7 +6555,7 @@ mod tests {
         };
         let count = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond","modifier":[{"type":"minecraft:apply_bonus","enchantment":"minecraft:fortune","formula":"minecraft:uniform_bonus_count","parameters":{"bonusMultiplier":2}}]}]}]});
         let mut random = LegacyRandom::new(7);
-        let got = answered(Some(&pick)).evaluate_status(&count, &mut random).0;
+        let got = answered(Some(&pick)).evaluate(&count, &mut random);
         let mut expected = LegacyRandom::new(7);
         let bonus = expected.next_int_bound(7).unwrap() as u32;
         assert_eq!(got[0].count, 1 + bonus);
@@ -6589,13 +6566,10 @@ mod tests {
         let chance = json!({"pools":[{"rolls":1,"conditions":[{"type":"minecraft:table_bonus","enchantment":"minecraft:fortune","chances":[0.0,0.0,0.0,1.0]}],"entries":[{"type":"minecraft:item","name":"minecraft:apple"}]}]});
         assert!(
             ctx(&items, None, &props, "minecraft:stone")
-                .evaluate_status(&chance, &mut LegacyRandom::new(7))
-                .0
+                .evaluate(&chance, &mut LegacyRandom::new(7))
                 .is_empty()
         );
-        let got = answered(None)
-            .evaluate_status(&chance, &mut LegacyRandom::new(7))
-            .0;
+        let got = answered(None).evaluate(&chance, &mut LegacyRandom::new(7));
         assert_eq!(&*got[0].item, "minecraft:apple");
         assert_eq!(reads.borrow()[1], ("minecraft:fortune".to_owned(), 0));
     }
@@ -6621,15 +6595,13 @@ mod tests {
         ] {
             let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond","modifier":[bonus, bonus, bonus]}]}]});
             for seed in 0..32 {
-                let drops = context
-                    .evaluate_status(&table, &mut LegacyRandom::new(seed))
-                    .0;
+                let drops = context.evaluate(&table, &mut LegacyRandom::new(seed));
                 assert!(drops.iter().all(|stack| stack.count <= i32::MAX as u32));
             }
         }
         let binomial = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:wheat_seeds","modifier":[{"type":"minecraft:apply_bonus","enchantment":"minecraft:fortune","formula":"minecraft:binomial_with_bonus_count","parameters":{"extra":3,"probability":1.0}}]}]}]});
         let mut random = LegacyRandom::new(7);
-        let drops = context.evaluate_status(&binomial, &mut random).0;
+        let drops = context.evaluate(&binomial, &mut random);
         assert_eq!(drops[0].count, 1 + MAX_LOOT_LEVEL as u32 + 3);
         let mut expected = LegacyRandom::new(7);
         for _ in 0..MAX_LOOT_LEVEL + 3 {
@@ -6648,9 +6620,7 @@ mod tests {
         pick.enchant("minecraft:fortune", 255);
         let binomial = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:wheat_seeds","modifier":[{"type":"minecraft:apply_bonus","enchantment":"minecraft:fortune","formula":"minecraft:binomial_with_bonus_count","parameters":{"extra":3,"probability":1.0}}]}]}]});
         let context = ctx(&items, Some(&pick), &props, "minecraft:stone");
-        let drops = context
-            .evaluate_status(&binomial, &mut LegacyRandom::new(7))
-            .0;
+        let drops = context.evaluate(&binomial, &mut LegacyRandom::new(7));
         assert_eq!(drops[0].count, 1 + 255 + 3);
     }
     /// `/loot give` and every other table this engine rolls: set_name and
@@ -6673,9 +6643,7 @@ mod tests {
                 {"type":"minecraft:set_name","target":"item_name","name":{"text":"Potion of 1-Up","italic":false}},
                 {"type":"minecraft:set_name","name":"Lucky"},
                 {"type":"minecraft:set_name"}]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         let saved = crate::item_data::encode_components(&drops[0]).expect("components");
         let saved = horizon_client_core::scoreboard::tag_to_json(&saved);
         assert_eq!(saved["minecraft:custom_name"], "Lucky");
@@ -6691,9 +6659,7 @@ mod tests {
         // `!id` takes away a component the item has by default.
         let apple = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:apple",
             "modifier":{"type":"minecraft:set_components","components":{"!food":{}}}}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&apple, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&apple, &mut LegacyRandom::new(1));
         let saved = crate::item_data::encode_components(&drops[0]).expect("components");
         assert!(saved.get("!minecraft:food").is_some());
     }
@@ -6718,9 +6684,7 @@ mod tests {
             if let Some(replace) = replace {
                 table["pools"][0]["entries"][0]["modifier"][1]["replace"] = json!(replace);
             }
-            ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0
+            ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))
         };
         let rows = |stack: &ItemStack| {
             let tag = stack
@@ -6813,9 +6777,7 @@ mod tests {
             if let Some(replace) = replace {
                 table["pools"][0]["entries"][0]["modifier"]["replace"] = json!(replace);
             }
-            ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0
+            ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))
         };
         let rows = |stack: &ItemStack| {
             let tag = stack
@@ -6923,9 +6885,7 @@ mod tests {
             ..horizon_world::loot::LootPlace::default()
         };
         let drops = horizon_world::loot::with_native_loot_place(place, || {
-            ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0
+            ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))
         });
         let data = drops[0].data().expect("components");
         assert_eq!(data.custom_name_plain().as_deref(), Some("Loot"));
@@ -6948,9 +6908,7 @@ mod tests {
             {"type":"minecraft:modify_contents","component":"minecraft:container",
              "modifier":{"type":"minecraft:set_count","count":9}}
         ]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         let container = &drops[0].data().expect("components").container;
         assert_eq!(container.len(), 2, "{container:?}");
         assert_eq!(container[0].0, 0);
@@ -6986,9 +6944,7 @@ mod tests {
             ]})
         };
         let context = ctx(&items, None, &props, "");
-        let drops = context
-            .evaluate_status(&table(vec![nested_roll.clone()]), &mut LegacyRandom::new(1))
-            .0;
+        let drops = context.evaluate(&table(vec![nested_roll.clone()]), &mut LegacyRandom::new(1));
         let contents = &drops[1].data().expect("nested contents").container;
         assert_eq!(contents.len(), 2);
         assert_eq!(
@@ -7001,9 +6957,7 @@ mod tests {
         );
 
         let mut random = LegacyRandom::new(1);
-        let drops = context
-            .evaluate_status(&table(vec![nested_roll, overflowing_roll]), &mut random)
-            .0;
+        let drops = context.evaluate(&table(vec![nested_roll, overflowing_roll]), &mut random);
         assert_eq!(drops.len(), 1, "the throwing container must not be emitted");
         assert_eq!(&*drops[0].item, "minecraft:bone");
         assert_eq!(
@@ -7024,9 +6978,7 @@ mod tests {
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bundle",
             "modifier":{"type":"minecraft:modify_contents","component":"minecraft:bundle_contents",
              "modifier":{"type":"minecraft:set_count","count":5}}}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         assert!(
             drops[0]
                 .data()
@@ -7044,9 +6996,7 @@ mod tests {
                 {"type":"minecraft:modify_contents","component":"minecraft:container",
                  "modifier":{"type":"minecraft:set_count","count":count_delta,"add":true}}
             ]}]}]});
-            let drops = ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0;
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             drops[0].data().expect("components").container.clone()
         };
         let container = roll_container(2, 1, 200);
@@ -7081,9 +7031,7 @@ mod tests {
              "explosions":{"mode":"append","values":[{"shape":"burst","colors":[255],"has_trail":true}]}},
             {"type":"minecraft:set_firework_explosion","shape":"creeper","colors":[1,2],"has_twinkle":true}
         ]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         let data = drops[0].data().expect("components");
         let loot = data
             .other("minecraft:container_loot")
@@ -7110,17 +7058,13 @@ mod tests {
             {"type":"minecraft:set_random_dyes","number_of_dyes":0},
             {"type":"minecraft:set_random_dyes","number_of_dyes":1}
         ]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         assert_eq!(drops[0].count, 1);
         assert!(drops[0].data().is_some_and(|d| d.dyed_color.is_some()));
 
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:potion",
             "modifier":{"type":"minecraft:set_random_potion","options":["minecraft:fire_resistance"]}}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(1))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
         assert_eq!(drops[0].potion(), Some("minecraft:fire_resistance"));
     }
 
@@ -7134,9 +7078,7 @@ mod tests {
             let table = json!({"pools":[{"rolls":1,
                 "condition":{"type":"minecraft:enchantment_active_check","active":active},
                 "entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]});
-            let drops = ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0;
+            let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1));
             assert!(drops.is_empty(), "active={active}");
         }
     }
@@ -7156,8 +7098,7 @@ mod tests {
                     {"type":"minecraft:set_count","count":64,"add":false},
                     {"type":"minecraft:set_components","components":patch}]}]}]});
             ctx(&items, None, &props, "")
-                .evaluate_status(&table, &mut LegacyRandom::new(1))
-                .0
+                .evaluate(&table, &mut LegacyRandom::new(1))
                 .into_iter()
                 .next()
                 .expect("one drop")
@@ -7201,9 +7142,7 @@ mod tests {
             {"type":"minecraft:enchant_with_levels","levels":{"type":"minecraft:uniform","min":20.0,"max":39.0}}]}]}]});
         let mut enchanted = 0;
         for _ in 0..40 {
-            let drops = ctx(&items, None, &props, "")
-                .evaluate_status(&levels, &mut random)
-                .0;
+            let drops = ctx(&items, None, &props, "").evaluate(&levels, &mut random);
             if drops[0].enchantments().is_empty() {
                 continue;
             }
@@ -7228,9 +7167,7 @@ mod tests {
         let book = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
             "name":"minecraft:book","modifier":[
             {"type":"minecraft:enchant_randomly","options":"#minecraft:on_random_loot"}]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&book, &mut random)
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&book, &mut random);
         assert_eq!(&*drops[0].item, "minecraft:enchanted_book");
         assert_eq!(drops[0].count, 1);
         assert!(drops[0].enchantments().is_empty());
@@ -7245,9 +7182,7 @@ mod tests {
         let dirt = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
             "name":"minecraft:dirt","modifier":[
             {"type":"minecraft:enchant_with_levels","levels":{"type":"minecraft:constant","value":30.0}}]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&dirt, &mut random)
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&dirt, &mut random);
         assert!(drops[0].enchantments().is_empty());
     }
 
@@ -7265,9 +7200,7 @@ mod tests {
             "name":"minecraft:book","modifier":[
             {"type":"minecraft:enchant_randomly","options":"minecraft:mending"},
             {"type":"minecraft:set_count","count":{"type":"minecraft:uniform","min":1.0,"max":64.0}}]}]}]});
-        let drops = ctx(&items, None, &props, "")
-            .evaluate_status(&table, &mut LegacyRandom::new(11))
-            .0;
+        let drops = ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(11));
         assert_eq!(drops.len(), 1);
         assert_eq!(&*drops[0].item, "minecraft:enchanted_book");
         assert_eq!(

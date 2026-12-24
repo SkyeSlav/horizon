@@ -329,16 +329,8 @@ impl Binding {
                 &data.tags,
             )?;
         }
-        for modifier in &mut data.global_loot_modifiers.entries {
-            let file = modifier.file.clone();
-            for (i, condition) in modifier.conditions.iter_mut().enumerate() {
-                self.walk(
-                    &format!("loot modifier {file} conditions[{i}]"),
-                    condition,
-                    &data.tags,
-                )?;
-            }
-        }
+        let tags = &data.tags;
+        (data.global_loot_modifiers).bind(|owner, condition| self.walk(owner, condition, tags));
         Ok(())
     }
 }

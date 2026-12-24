@@ -15,7 +15,7 @@ mod query_context;
 pub use fill::ContainerLootContext;
 #[path = "loot/modifiers.rs"]
 pub mod modifiers;
-pub use modifiers::{GlobalLootModifiers, RootRollGuard, load as load_global_loot_modifiers};
+pub use modifiers::{GlobalLootModifiers, load as load_global_loot_modifiers};
 #[path = "loot/tags.rs"]
 mod loot_tags;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
@@ -465,7 +465,7 @@ pub struct LootData {
     damage_types: Option<crate::damage_source::Catalog>,
     /// Smelting recipes in recipe id order: (ingredient, result, result count).
     smelting: Vec<(Value, String, i32)>,
-    /// NeoForge global loot modifiers, in global-list order.
+    /// NeoForge global loot modifiers, in the order they apply.
     global_loot_modifiers: GlobalLootModifiers,
 }
 
@@ -2157,12 +2157,8 @@ impl LootData {
             thrown: false,
         };
         let mut items = Vec::new();
-        let root = modifiers::RootRollGuard::enter();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
-        c.query.finish(Some(table));
-        if root.is_some() {
-            c.apply_global_modifiers(&mut items);
-        }
+        c.finish_root(Some(table), &mut items);
         *random = c.random;
         items
     }
@@ -2651,50 +2647,6 @@ pub fn block_predicate_matches(
 }
 
 impl<R: RandomSource> Context<'_, R> {
-    /// Append each matching global modifier's table after the root roll.
-    /// Nested tables, including a table an `add_table` rolls, skip this.
-    fn apply_global_modifiers(&mut self, items: &mut Vec<LootStack>) {
-        if self.data.global_loot_modifiers.is_empty() {
-            return;
-        }
-        let modifiers = self.data.global_loot_modifiers.entries.clone();
-        'modifiers: for modifier in modifiers {
-            if self.thrown {
-                return;
-            }
-            for c in &modifier.conditions {
-                if self.thrown {
-                    return;
-                }
-                if !self.condition(c) {
-                    if self.thrown {
-                        return;
-                    }
-                    continue 'modifiers;
-                }
-                if self.thrown {
-                    return;
-                }
-            }
-            if self.thrown {
-                return;
-            }
-            match &modifier.kind {
-                modifiers::ModifierKind::AddTable { table } => {
-                    let Some(json) = self.data.tables.get(table) else {
-                        continue;
-                    };
-                    let json = json.clone();
-                    self.table_raw(table, &json, &mut |c, stack| {
-                        c.data.split(stack, items);
-                    });
-                    if self.thrown {
-                        return;
-                    }
-                }
-            }
-        }
-    }
     /// A `LootContext.EntityTarget` parameter.
     fn target(&self, name: &str) -> Option<&LootEntity> {
         let p = self.entity?;
