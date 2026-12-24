@@ -41,11 +41,11 @@ const CHANCE_STEP: f32 = 26.0;
 /// Recipes a page may show, slots in one, stacks a slot cycles, and tabs.
 const RECIPES: usize = 256;
 const RECIPE_SLOTS: usize = 81;
-const RESULTS: usize = 4;
+const RESULTS: usize = 12;
 const FLUIDS: usize = 8;
 const EXTRA_WELLS: usize = mod_api::RecipeView::MAX_WELLS;
 const SLOT_STACKS: usize = 64;
-const TABS: usize = 16;
+const TABS: usize = 64;
 
 /// What the panel shows instead of its items: a title, tabs (`tab` the
 /// selected one) and the recipes.
@@ -571,16 +571,24 @@ impl Shown {
     }
 
     /// The step between results and the lines of chances under them, `room`
-    /// wide: with a chance they step wide enough for its text when that fits,
-    /// else slot to slot with every other chance a line lower, so two never
-    /// touch.
+    /// wide: with a chance they step wide enough for its text when that fits
+    /// on the row, else slot to slot with every other chance a line lower, so
+    /// two never touch. Four or fewer results keep the one-row rule; more wrap
+    /// and apply the same rule per row.
     fn result_step(&self, room: f32) -> (f32, f32) {
         let n = self.chances.len();
         if !self.chances.iter().any(Option::is_some) {
             return (SLOT, 0.0);
         }
         let first = self.input_block_size(room).0.0 + 32.0;
-        if first + n.saturating_sub(1) as f32 * CHANCE_STEP + SLOT <= room {
+        let fits = |count: usize, step: f32| {
+            first + count.saturating_sub(1) as f32 * step + SLOT <= room
+        };
+        if fits(n, CHANCE_STEP) {
+            (CHANCE_STEP, 1.0)
+        } else if fits(n, SLOT) || n <= 4 {
+            (SLOT, if n > 1 { 2.0 } else { 1.0 })
+        } else if n > 1 && first + CHANCE_STEP + SLOT <= room {
             (CHANCE_STEP, 1.0)
         } else {
             (SLOT, if n > 1 { 2.0 } else { 1.0 })
@@ -614,10 +622,10 @@ impl Shown {
             first_result.0 + (last % result_columns) as f32 * result_step,
             first_result.1 + (last / result_columns) as f32 * (SLOT + chance_lines * CHANCE_TEXT),
         );
-        let action = if result_count <= result_columns && last_result.0 + SLOT + 16.0 <= room {
-            (last_result.0 + SLOT + 4.0, first_result.1 + 3.0)
+        let action = if last_result.0 + SLOT + 16.0 <= room {
+            (last_result.0 + SLOT + 4.0, last_result.1 + 3.0)
         } else {
-            // Under the result, past the lines its chance is written on.
+            // Under the last row, past the lines its chance is written on.
             (
                 last_result.0 + 3.0,
                 last_result.1 + SLOT + chance_lines * CHANCE_TEXT + 2.0,
@@ -962,7 +970,8 @@ impl Game<'_> {
                 if let Some(text) = chance {
                     let atlas = &self.gui.atlas;
                     let w = HudBatch::text_width(atlas, text);
-                    let line = if staggered && (k - inputs) % 2 == 1 {
+                    let col = (k - inputs) % slots.result_columns.max(1);
+                    let line = if staggered && col % 2 == 1 {
                         CHANCE_TEXT
                     } else {
                         0.0
