@@ -41,6 +41,28 @@ impl Game<'_> {
             })
     }
 
+    /// `neoforge:transformables` after vanilla's transform table: the pack's
+    /// declared target for this tool, properties kept. None where vanilla
+    /// already matched or the maps leave the block out.
+    pub(in crate::game) fn transformable_mapped(
+        &self,
+        transformer: &str,
+        block: BlockStateId,
+    ) -> Option<(BlockStateId, mod_api::ToolAbility)> {
+        use mod_api::ToolAbility::*;
+        let ability = match transformer {
+            "minecraft:axe" => AxeStrip,
+            "minecraft:hoe" => HoeTill,
+            "minecraft:shovel" => ShovelFlatten,
+            _ => return None,
+        };
+        let new = self
+            .res
+            .behaviours()
+            .mapped_transformed(block, transformer)?;
+        Some((new, ability))
+    }
+
     /// The use a tool ability makes outside the transform table: `new`, the ability's sound
     /// and particle, no loot, one point of damage and no transform type. There is no
     /// transform, so the loot pops from the middle (there is none), the use consumes a

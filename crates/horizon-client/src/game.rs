@@ -7206,12 +7206,21 @@ impl Game<'_> {
             )
         };
         let mapped = self.axe_mapped(id, block);
+        // Transformables append after vanilla: a vanilla match for the same
+        // block+tool wins; a different tool on a vanilla block still applies.
+        let appended = vanilla
+            .is_none()
+            .then(|| self.transformable_mapped(id, block))
+            .flatten();
         if mod_api::__private::mods().is_empty() {
             if let Some((new, ability)) = mapped {
                 return Some(Self::tool_ability_result(new, ability));
             }
-            let (new, t) = vanilla?;
-            return Some(result(new, t));
+            if let Some((new, t)) = vanilla {
+                return Some(result(new, t));
+            }
+            let (new, ability) = appended?;
+            return Some(Self::tool_ability_result(new, ability));
         }
         use mod_api::ToolAbility::*;
         let actions: &[_] = match id {
@@ -7225,9 +7234,10 @@ impl Game<'_> {
                 Some((new, from)) => (from == ability).then_some(new),
                 None => vanilla
                     .as_ref()
-                    .and_then(|(state, t)| vanilla_tool_state(id, &t.particle, ability, *state)),
+                    .and_then(|(state, t)| vanilla_tool_state(id, &t.particle, ability, *state))
+                    .or_else(|| appended.and_then(|(new, from)| (from == ability).then_some(new))),
             };
-            let matches_vanilla = state.is_some() && mapped.is_none();
+            let matches_vanilla = vanilla.is_some() && mapped.is_none();
             let mut cancel = false;
             let tool = mod_api::ToolUse::from(mod_api::__private::built::ToolUse {
                 player,

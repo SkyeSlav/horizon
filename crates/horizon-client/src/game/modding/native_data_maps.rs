@@ -583,6 +583,30 @@ impl DataMaps {
             .map(|(entry, value)| (entry.as_str(), value))
     }
 
+    /// JSON values of a map a client received as synced NBT. Empty where the
+    /// map is missing or still JSON (the server store uses [`Self::json_values`]).
+    pub(crate) fn json_values_from_decoded(
+        &self,
+        registry: &str,
+        type_id: &str,
+    ) -> Vec<(String, Value)> {
+        self.maps
+            .get(registry)
+            .and_then(|maps| maps.get(type_id))
+            .and_then(|values| match values {
+                MapValues::Decoded(values) => Some(values),
+                MapValues::Json(_) => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|(entry, tag)| {
+                horizon_core::json_nbt::tag_to_json(tag)
+                    .ok()
+                    .map(|value| (entry.clone(), value))
+            })
+            .collect()
+    }
+
     /// Validate and encode once while the world tables are still staged.
     pub(crate) fn prepare_sync(mut self) -> Result<Self, String> {
         if let Some(snapshot) = self.sync_snapshot()? {
@@ -591,7 +615,7 @@ impl DataMaps {
         Ok(self)
     }
 
-    fn sync_snapshot(&self) -> Result<Option<SyncedDataMaps>, String> {
+    pub(crate) fn sync_snapshot(&self) -> Result<Option<SyncedDataMaps>, String> {
         let mut synced_maps: BTreeMap<String, BTreeMap<String, SyncedDataMap>> = BTreeMap::new();
         let mut has_required = false;
         for (registry, reg_meta) in &self.meta {
@@ -641,7 +665,7 @@ impl DataMaps {
     }
 
     /// Build a client-side store from a synced snapshot received from the server.
-    fn from_synced(snapshot: SyncedDataMaps) -> Self {
+    pub(crate) fn from_synced(snapshot: SyncedDataMaps) -> Self {
         let mut maps: BTreeMap<String, HashMap<String, MapValues>> = BTreeMap::new();
         let mut meta: BTreeMap<String, HashMap<String, MapMeta>> = BTreeMap::new();
         for (registry, reg_maps) in snapshot.maps {
@@ -748,6 +772,7 @@ impl Game<'_> {
         for registry in registries {
             self.native_data_maps_updated(&registry, mod_api::DataMapsUpdateCause::ClientSync);
         }
+        self.install_remote_block_maps();
         Ok(())
     }
 

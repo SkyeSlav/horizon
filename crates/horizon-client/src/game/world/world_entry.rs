@@ -768,6 +768,7 @@ impl Game<'_> {
             hidden: &filters,
         };
         let mut data_map_types = Vec::new();
+        data_map_types.push(neoforge_block_maps::transformables_type());
         self.native_data_map_types(&mut data_map_types);
         let base = if reload {
             &self.health_resources

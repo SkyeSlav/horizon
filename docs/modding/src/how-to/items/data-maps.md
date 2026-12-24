@@ -176,7 +176,14 @@ back to a block it already passed. A block the oxidation map names (as a stage o
 copper for the strike, so a mod's own chain is cleaned too. Lightning's waxed check, the carved pumpkin and the copper chest
 keep vanilla's own lists. A block the maps don't name keeps vanilla's behaviour.
 
-`generate_block_transform`, `neoforge:transformables` and `block_transform_appenders` are not read
+- `neoforge:transformables`: extra axe, hoe and shovel transforms appended after
+  vanilla's `block_transformer` table. A value is `{ "block", "item" }` (the tool
+  or transformer id), or NeoForge's `{ "transformer", "transform_data" }` /
+  `{ "transformers" }` forms. Tags are refused. A later pack's same block+tool
+  replaces the earlier target; a mod entry for a vanilla block+tool does not
+  replace vanilla. The map syncs to Horizon clients.
+
+`generate_block_transform` and `block_transform_appenders` are not read
 yet ([arismoko/horizon#3359](https://github.com/arismoko/horizon/issues/3359)).
 
 `host.biome_key("minecraft:plains")` resolves a `BiomeKey` in the installed
