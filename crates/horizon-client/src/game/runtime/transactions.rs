@@ -1668,12 +1668,17 @@ impl Game<'_> {
                 None => self.be_anims.gateway_servers.remove(&at),
             };
         }
+        for (pos, kept) in level.saved_pots {
+            // Only into a pot still standing: one that broke dropped its stack.
+            let state = self.world.block(pos.0, pos.1, pos.2);
+            if &*self.res.facts().get(state).name == "minecraft:decorated_pot" {
+                let at = [pos.0, pos.1, pos.2];
+                crate::game::spill::restore_saved_entity(&mut self.world, at, kept);
+            }
+        }
         // After the whole entities: a slot kept here was kept before any whole capture of its
         // entity at this depth, so its stack is the older one. Only into the block entity it
         // was taken from: one a write replaced (a `set_block` in the transaction) is left as is.
-        for (pos, kept) in level.saved_pots {
-            crate::game::spill::restore_saved_entity(&mut self.world, [pos.0, pos.1, pos.2], kept);
-        }
         for ((pos, slot), kept) in level.slots {
             if self.world.block_entities.generation(&pos) != kept.generation {
                 continue;

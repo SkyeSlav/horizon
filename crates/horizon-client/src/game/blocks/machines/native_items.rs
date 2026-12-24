@@ -22,15 +22,16 @@ impl View {
     }
 
     /// Canonical backing identity for side-local `slot` reached through `face`: the owning
-    /// block entity's position and local slot index. Composters have no block entity and build
-    /// their container per access, so they return `None` on every face.
+    /// block entity's position and local slot index, a decorated pot's one slot included.
+    /// Composters have no block entity and build their container per access, so they return
+    /// `None` on every face.
     fn slot_backing(
         &self,
         level: LevelRef,
         face: Option<Direction>,
         slot: usize,
     ) -> Option<mod_api::StorageSlot> {
-        if matches!(self.kind, Kind::Composter(_) | Kind::Pot) {
+        if matches!(self.kind, Kind::Composter(_)) {
             return None;
         }
         let view_slot = self.capability_slots(face).nth(slot)?;
@@ -294,7 +295,8 @@ impl Game<'_> {
         let Some(view) = self.capability_view(at) else {
             return false;
         };
-        if matches!(view.kind, Kind::Composter(_)) {
+        // Neither keeps its slot in a modeled block entity, which stores the limit.
+        if matches!(view.kind, Kind::Composter(_) | Kind::Pot) {
             return false;
         }
         for &(pos, _) in &view.parts {

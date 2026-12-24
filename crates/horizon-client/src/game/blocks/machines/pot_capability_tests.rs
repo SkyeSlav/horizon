@@ -71,6 +71,12 @@ fn items_answers_a_decorated_pot_on_every_side() {
                 .capability(game, &mod_api::ITEMS, POS, side)
                 .unwrap_or_else(|| panic!("ITEMS on {side:?}"));
             assert_eq!(items.size(game), 1, "{side:?}");
+            // Every side names the same slot, so a storage mod counts the pot once.
+            assert_eq!(
+                items.backing(game, 0),
+                Some(mod_api::StorageSlot::new(level, POS, 0)),
+                "{side:?}"
+            );
         }
     });
 }
@@ -481,6 +487,8 @@ fn provenance_and_quarantine_roll_back_with_the_pot_tag() {
 #[ignore = "daily"]
 fn abort_does_not_restore_a_replaced_pots_saved_tag() {
     crate::game::native_entity_refs::tests::with_game(|game| {
+        // Block writes land only where the world is simulated.
+        game.options.dedicated = Some(Vec::new());
         setup(game);
         assert!(
             game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:7}}")
@@ -529,5 +537,91 @@ fn abort_does_not_restore_a_replaced_pots_saved_tag() {
         let kept = saved_item(game, POS).expect("the replacement pot keeps its carrot");
         assert_eq!(&*kept.item, "minecraft:carrot");
         assert_eq!(kept.count, 3);
+    });
+}
+
+/// Two takers of one tick share the seven items there are, whether they commit apart or nested.
+#[test]
+#[ignore = "daily"]
+fn two_takers_in_one_tick_never_take_more_than_the_pot_holds() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        let level = game.level("minecraft:overworld").unwrap();
+        let top = level
+            .capability(game, &mod_api::ITEMS, POS, Some(Direction::Up))
+            .unwrap();
+        let side = level
+            .capability(game, &mod_api::ITEMS, POS, Some(Direction::East))
+            .unwrap();
+        let wheat = wheat(1);
+        for nested in [false, true] {
+            assert!(
+                game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:7}}")
+            );
+            let took = if nested {
+                run_transaction(game, |game, tx| {
+                    let first = top.extract(game, tx, 0, &wheat, 5);
+                    let second = run_transaction(game, |game, tx| {
+                        Ok::<_, ()>(side.extract(game, tx, 0, &wheat, 5))
+                    })?;
+                    Ok::<_, ()>([first, second])
+                })
+                .unwrap()
+            } else {
+                [&top, &side].map(|items| {
+                    run_transaction(game, |game, tx| {
+                        Ok::<_, ()>(items.extract(game, tx, 0, &wheat, 5))
+                    })
+                    .unwrap()
+                })
+            };
+            assert_eq!(took, [5, 2], "nested: {nested}");
+            assert!(saved_item(game, POS).is_none());
+        }
+        // The first taker's abort gives back what both took.
+        assert!(
+            game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:7}}")
+        );
+        let aborted: std::result::Result<(), ()> = run_transaction(game, |game, tx| {
+            assert_eq!(top.extract(game, tx, 0, &wheat, 5), 5);
+            run_transaction(game, |game, tx| {
+                Ok::<_, ()>(side.extract(game, tx, 0, &wheat, 5))
+            })?;
+            Err(())
+        });
+        assert!(aborted.is_err());
+        assert_eq!(saved_item(game, POS).map(|s| s.count), Some(7));
+    });
+}
+
+/// A hopper and a capability writer filling one pot in the same tick keep every item.
+#[test]
+#[ignore = "daily"]
+fn a_hopper_and_a_capability_insert_in_one_tick_keep_every_item() {
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        setup(game);
+        assert!(
+            game.run_command("data merge block 2 64 2 {item:{id:\"minecraft:wheat\",count:62}}")
+        );
+        assert!(game.run_command(
+            "setblock 1 64 2 hopper[facing=east]{Items:[{Slot:0b,id:\"minecraft:wheat\",count:4}]}"
+        ));
+        let level = game.level("minecraft:overworld").unwrap();
+        let items = level.capability(game, &mod_api::ITEMS, POS, None).unwrap();
+        game.world.game_time += 1;
+        game.tick_hopper((1, 64, 2));
+        let went = run_transaction(game, |game, tx| {
+            Ok::<_, ()>(items.insert(game, tx, 0, &wheat(1), 5))
+        })
+        .unwrap();
+        assert_eq!(went, 1);
+        assert_eq!(saved_item(game, POS).map(|s| s.count), Some(64));
+        for _ in 0..9 {
+            game.world.game_time += 1;
+            game.tick_hopper((1, 64, 2));
+        }
+        let left = game.world.block_entities[&(1, 64, 2)].slots()[0].clone();
+        assert_eq!(left.map(|s| s.count), Some(3));
+        assert_eq!(saved_item(game, POS).map(|s| s.count), Some(64));
     });
 }
