@@ -686,3 +686,55 @@ fn nested_stacks_stream_through_outer_modifiers_in_order() {
         "test seeds must distinguish streamed from buffered modifier order"
     );
 }
+
+#[test]
+fn add_table_on_an_items_engine_root_roll_adds_the_item() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-items-glm-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("data/minecraft/loot_table/gameplay")).unwrap();
+    std::fs::create_dir_all(root.join("data/test/loot_table")).unwrap();
+    std::fs::create_dir_all(root.join("data/test/loot_modifiers")).unwrap();
+    std::fs::create_dir_all(root.join("data/neoforge/loot_modifiers")).unwrap();
+    std::fs::write(
+        root.join("data/minecraft/loot_table/gameplay/piglin_bartering.json"),
+        r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:obsidian"}]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("data/test/loot_table/barter_bonus.json"),
+        r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:emerald"}]}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("data/test/loot_modifiers/barter_bonus.json"),
+        r#"{"type":"neoforge:add_table","table":"test:barter_bonus"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("data/neoforge/loot_modifiers/global_loot_modifiers.json"),
+        r#"{"entries":["test:barter_bonus"]}"#,
+    )
+    .unwrap();
+    let overlay = horizon_world::loot::PackOverlay::NONE;
+    let tables = horizon_world::loot::shared_tables(&root, &overlay).unwrap();
+    let modifiers = horizon_world::loot::load_global_loot_modifiers(&root, &overlay, &tables);
+    let mut items = Items::for_tests(HashMap::new());
+    items.set_loot_tables(tables);
+    items.set_global_loot_modifiers(modifiers);
+    let drops = items.loot_table(
+        "minecraft:gameplay/piglin_bartering",
+        false,
+        None,
+        &mut LegacyRandom::new(1),
+    );
+    let ids: Vec<&str> = drops.iter().map(|s| s.item.as_ref()).collect();
+    assert_eq!(ids, ["minecraft:obsidian", "minecraft:emerald"]);
+    let _ = std::fs::remove_dir_all(&root);
+}

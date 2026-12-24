@@ -37,14 +37,44 @@ impl<R: RandomSource> LootContext<'_, R> {
         random: &mut R,
         id: &str,
     ) -> Vec<ItemStack> {
-        let items = self.roll(table, random);
+        let root = horizon_world::loot::RootRollGuard::enter();
+        let mut items = self.roll(table, random);
         self.query.finish(Some(id));
+        if root.is_some() {
+            self.apply_global_modifiers(random, &mut items);
+        }
         items
     }
     pub(super) fn evaluate_root(&self, table: &Value, random: &mut R) -> Vec<ItemStack> {
-        let items = self.roll(table, random);
+        let root = horizon_world::loot::RootRollGuard::enter();
+        let mut items = self.roll(table, random);
         self.query.finish(None);
+        if root.is_some() {
+            self.apply_global_modifiers(random, &mut items);
+        }
         items
+    }
+    /// Append matching `neoforge:add_table` results after a root roll.
+    pub(super) fn apply_global_modifiers(&self, random: &mut R, items: &mut Vec<ItemStack>) {
+        if self.items.global_loot_modifiers.is_empty() {
+            return;
+        }
+        for modifier in &self.items.global_loot_modifiers.entries {
+            if !modifier
+                .conditions
+                .iter()
+                .all(|c| self.condition(c, random))
+            {
+                continue;
+            }
+            match &modifier.kind {
+                horizon_world::loot::modifiers::ModifierKind::AddTable { table } => {
+                    if let Some(json) = self.items.loot.get(table) {
+                        items.extend(self.roll(json, random));
+                    }
+                }
+            }
+        }
     }
     /// The context a mod's own loot kind sees in this engine: the block and
     /// the tool it has, and a seed from the roll's random. The entity, the
@@ -107,15 +137,40 @@ impl Items {
             return vec![];
         };
         horizon_world::loot::query::root(&id, || {
+            let root = horizon_world::loot::RootRollGuard::enter();
             // LootTable.getRandomItems draws from the table's random sequence.
             if let (Some(seq), Some(sequences)) = (
                 table.get("random_sequence").and_then(Value::as_str),
                 sequences,
             ) {
                 let random = sequences.0.get(seq, sequences.1);
-                return self.roll_block_table(table, &block.name, &block.properties, roll, random);
+                let mut drops =
+                    self.roll_block_table(table, &block.name, &block.properties, roll, random);
+                if root.is_some() {
+                    self.apply_block_modifiers(
+                        &block.name,
+                        &block.properties,
+                        roll,
+                        random,
+                        &id,
+                        &mut drops,
+                    );
+                }
+                return drops;
             }
-            self.roll_block_table(table, &block.name, &block.properties, roll, random)
+            let mut drops =
+                self.roll_block_table(table, &block.name, &block.properties, roll, random);
+            if root.is_some() {
+                self.apply_block_modifiers(
+                    &block.name,
+                    &block.properties,
+                    roll,
+                    random,
+                    &id,
+                    &mut drops,
+                );
+            }
+            drops
         })
     }
     /// `Block.dropFromBlockInteractLootTable`: the `block_interact` table `id`
@@ -134,14 +189,56 @@ impl Items {
             return vec![];
         };
         horizon_world::loot::query::root(id, || {
+            let root = horizon_world::loot::RootRollGuard::enter();
             match table.get("random_sequence").and_then(Value::as_str) {
                 Some(sequence) => {
                     let random = sequences.get(sequence, seed);
-                    self.interact_roll(table, &block.name, &block.properties, random)
+                    let mut drops =
+                        self.interact_roll(table, &block.name, &block.properties, random);
+                    if root.is_some() {
+                        let ctx = LootContext::new(self, &block.name, &block.properties);
+                        ctx.query.finish(Some(id));
+                        ctx.apply_global_modifiers(random, &mut drops);
+                    }
+                    drops
                 }
-                None => self.interact_roll(table, &block.name, &block.properties, random),
+                None => {
+                    let mut drops =
+                        self.interact_roll(table, &block.name, &block.properties, random);
+                    if root.is_some() {
+                        let ctx = LootContext::new(self, &block.name, &block.properties);
+                        ctx.query.finish(Some(id));
+                        ctx.apply_global_modifiers(random, &mut drops);
+                    }
+                    drops
+                }
             }
         })
+    }
+
+    fn apply_block_modifiers<R: RandomSource>(
+        &self,
+        block: &str,
+        properties: &horizon_world::chunk::BlockProperties,
+        roll: BlockLootRoll<'_>,
+        random: &mut R,
+        id: &str,
+        drops: &mut Vec<ItemStack>,
+    ) {
+        let ask = |_: &mut R, enchantment: &str, level: u32| {
+            roll.levels.map_or(level, |ask| ask(enchantment, level))
+        };
+        let ctx = LootContext {
+            held: roll.held,
+            explosion_radius: roll.explosion,
+            this_entity: roll.breaker,
+            block_levels: roll.levels.map(|_| &ask as &LootLevels<'_, R>),
+            location: roll.location,
+            keep_empty: roll.keep_empty,
+            ..LootContext::new(self, block, properties)
+        };
+        ctx.query.finish(Some(id));
+        ctx.apply_global_modifiers(random, drops);
     }
 }
 

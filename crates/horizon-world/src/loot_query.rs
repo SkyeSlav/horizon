@@ -60,8 +60,12 @@ impl LootData {
             thrown: false,
         };
         let mut items = Vec::new();
+        let root = modifiers::RootRollGuard::enter();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
         c.query.finish(Some(table));
+        if root.is_some() {
+            c.apply_global_modifiers(&mut items);
+        }
         *random = c.random;
         items
     }
@@ -87,10 +91,14 @@ impl LootData {
             thrown: false,
         };
         let mut items = Vec::new();
+        let root = modifiers::RootRollGuard::enter();
         c.table_raw("<root>", table, &mut |c, stack| {
             c.data.split(stack, &mut items)
         });
         c.query.finish(None);
+        if root.is_some() {
+            c.apply_global_modifiers(&mut items);
+        }
         *random = c.random;
         items
     }

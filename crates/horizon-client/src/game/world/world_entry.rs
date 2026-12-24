@@ -1368,6 +1368,7 @@ impl Game<'_> {
         {
             let mut items = self.items().clone();
             items.set_loot_tables(loot.tables().clone());
+            items.set_global_loot_modifiers(loot.global_loot_modifiers().clone());
             self.set_server_items(Some(Arc::new(items)));
         }
         self.server_loot.set(loot);

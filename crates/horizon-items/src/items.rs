@@ -613,6 +613,8 @@ pub struct Items {
     /// Whether the block entity type tag table is authoritative.
     pub block_entity_type_tags_available: bool,
     loot: Arc<horizon_world::loot::LootTables>,
+    /// NeoForge global loot modifiers, in global-list order.
+    global_loot_modifiers: horizon_world::loot::GlobalLootModifiers,
     /// `Registries.PREDICATE`: what a table's string condition names, which a
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
     predicates: Arc<HashMap<String, Value>>,
@@ -1402,6 +1404,8 @@ impl Items {
         // (content mods' tables, docs/modpacks.md), with the packs' over the
         // game's own: one map with the loot data of the same root and packs.
         let loot = horizon_world::loot::shared_tables(root, overlay)?;
+        let global_loot_modifiers =
+            horizon_world::loot::load_global_loot_modifiers(root, overlay, &loot);
         let predicates = horizon_world::loot::load_predicates(root, overlay)?;
         let registry_order = registry_order(root, &order);
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
@@ -1437,6 +1441,7 @@ impl Items {
             block_entity_type_tag_order: block_entity_tag_order,
             block_entity_type_tags_available: true,
             loot,
+            global_loot_modifiers,
             predicates: Arc::new(predicates),
             songs: load_songs(root, overlay),
             instruments: load_instruments(root, overlay),
@@ -1462,6 +1467,13 @@ impl Items {
     /// Use the server's loaded loot-table snapshot for item and block drops.
     pub fn set_loot_tables(&mut self, tables: Arc<horizon_world::loot::LootTables>) {
         self.loot = tables;
+    }
+    /// Use the server's loaded global loot modifiers for item and block drops.
+    pub fn set_global_loot_modifiers(
+        &mut self,
+        modifiers: horizon_world::loot::GlobalLootModifiers,
+    ) {
+        self.global_loot_modifiers = modifiers;
     }
 
     pub fn get(&self, id: &str) -> Option<&ItemInfo> {
@@ -1534,6 +1546,7 @@ impl Items {
             block_entity_type_tag_order: HashMap::new(),
             block_entity_type_tags_available: true,
             loot: Default::default(),
+            global_loot_modifiers: Default::default(),
             predicates: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
@@ -2173,10 +2186,14 @@ impl Items {
             ..LootContext::new(self, "", &empty)
         };
         // LootTable.getRandomItemsRaw visits the table itself first.
+        let root = horizon_world::loot::RootRollGuard::enter();
         NESTED_ROLLS.with(|v| v.borrow_mut().push(id.to_owned()));
-        let out = ctx.roll(table, random);
+        let mut out = ctx.roll(table, random);
         ctx.query.finish(Some(id));
         NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        if root.is_some() {
+            ctx.apply_global_modifiers(random, &mut out);
+        }
         Some(out)
     }
     /// The server random sequence a loot table draws from (`random_sequence`):
