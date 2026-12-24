@@ -391,6 +391,16 @@ fn predicate_provably_true(predicate: &Value, source: &str) -> bool {
             if predicate.get("properties").is_some() || predicate.get("state").is_some() {
                 return false;
             }
+            // An offset tests a neighbouring block, which the source block
+            // alone cannot prove; only an absent or zero offset is provable.
+            if let Some(offset) = predicate.get("offset") {
+                let zero = offset.as_array().is_some_and(|parts| {
+                    parts.len() == 3 && parts.iter().all(|part| part.as_i64() == Some(0))
+                });
+                if !zero {
+                    return false;
+                }
+            }
             blocks_include(predicate.get("blocks"), source)
         }
         "minecraft:any_of" | "any_of" => predicate_terms(predicate).is_some_and(|terms| {
@@ -722,6 +732,44 @@ mod tests {
                     "type": "minecraft:rule_based",
                     "rules": [{
                         "if_true": {"type": "minecraft:matching_blocks", "blocks": "test:example_dirt"},
+                        "then": {"type": "minecraft:copy_properties", "source": "test:stripped_example_log"}
+                    }]
+                }
+            }
+        });
+        let maps = BlockMaps::from_loaded(
+            [],
+            [],
+            [],
+            [("test:example_log", &value)],
+            |_| 0,
+            known_test_block,
+        );
+        assert_eq!(maps.transformed("test:example_log", "minecraft:axe"), None);
+        assert!(
+            maps.transform_errors()
+                .iter()
+                .any(|e| e.contains("test:example_log")),
+            "{:?}",
+            maps.transform_errors()
+        );
+    }
+
+    #[test]
+    fn a_rule_based_predicate_with_a_nonzero_offset_is_refused() {
+        // The predicate names the source block, but the offset tests the
+        // block above it, so it is not provably true for the source.
+        let value = json!({
+            "transformer": "minecraft:axe",
+            "transform_data": {
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": {
+                            "type": "minecraft:matching_blocks",
+                            "blocks": "test:example_log",
+                            "offset": [0, 1, 0]
+                        },
                         "then": {"type": "minecraft:copy_properties", "source": "test:stripped_example_log"}
                     }]
                 }
