@@ -362,8 +362,9 @@ impl<T: ?Sized + 'static> ItemCapabilityKey<T> {
     /// on the client alike) when it needs no place, stack or transaction, as NeoForge's
     /// `ItemCapability` registration is by item. It answers for the type: a provider may still
     /// give nothing for one stack. A game default that reads the stack itself ([`ITEM_ITEMS`]'s
-    /// container slots) is not counted. An item energy key counts its 32-bit or 64-bit twin's
-    /// coverage too, as its lookup falls back to the twin.
+    /// bundle contents) is not counted. Vanilla shulker box items are counted by type, as
+    /// buckets are for [`ITEM_FLUIDS`](crate::ITEM_FLUIDS). An item energy key counts its 32-bit
+    /// or 64-bit twin's coverage too, as its lookup falls back to the twin.
     pub fn covers(&self, host: &dyn crate::Host, item: crate::ItemKey) -> bool {
         item_capability_covers(host, self.name, item)
             || crate::item::long_energy_capability::energy_twin(self.name)
@@ -384,7 +385,8 @@ fn item_capability_covers(host: &dyn crate::Host, name: &str, item: crate::ItemK
 /// Items held by an item, as NeoForge 26.3's `Capabilities.Item.ITEM`: a handler for the item at
 /// one place, whose changes rewrite the item there with an [`exchange`](ItemPlace::exchange) of
 /// one, so from a stack of more than one the changed item splits off. The game answers it for an item with `item_container`
-/// slots, kept in its `minecraft:container`, or `minecraft:bundle_contents`.
+/// slots, kept in its `minecraft:container`, for a vanilla shulker box item (27 slots in that
+/// same component), or `minecraft:bundle_contents`.
 pub const ITEM_ITEMS: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> = ItemCapabilityKey {
     name: "horizon:item_items",
     default: Some(|host, place, stack| {
@@ -398,6 +400,37 @@ pub const ITEM_ITEMS: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> = Ite
     fallback: None,
     handler: PhantomData,
 };
+
+/// Vanilla shulker box item ids: the uncoloured box and its sixteen colours.
+static SHULKER_BOX_IDS: std::sync::LazyLock<[crate::Identifier; 17]> =
+    std::sync::LazyLock::new(|| {
+        [
+            "minecraft:shulker_box",
+            "minecraft:white_shulker_box",
+            "minecraft:orange_shulker_box",
+            "minecraft:magenta_shulker_box",
+            "minecraft:light_blue_shulker_box",
+            "minecraft:yellow_shulker_box",
+            "minecraft:lime_shulker_box",
+            "minecraft:pink_shulker_box",
+            "minecraft:gray_shulker_box",
+            "minecraft:light_gray_shulker_box",
+            "minecraft:cyan_shulker_box",
+            "minecraft:purple_shulker_box",
+            "minecraft:blue_shulker_box",
+            "minecraft:brown_shulker_box",
+            "minecraft:green_shulker_box",
+            "minecraft:red_shulker_box",
+            "minecraft:black_shulker_box",
+        ]
+        .map(|id| crate::Identifier::parse_namespaced(id).expect("vanilla identifier"))
+    });
+
+/// Type-only coverage for the game's [`ITEM_ITEMS`] default on vanilla shulker box items.
+/// A mod item whose id merely ends in `shulker_box` is not one of them.
+pub(crate) fn builtin_item_items(item: &str) -> bool {
+    crate::Identifier::parse_namespaced(item).is_some_and(|item| SHULKER_BOX_IDS.contains(&item))
+}
 
 /// The game's own [`ITEM_ITEMS`] for the item at `.0`, over the `item_container` helpers.
 struct GameItemItems(ItemPlace);
