@@ -155,17 +155,23 @@ files on every server data load, merged as your own maps are, and each load repl
 
 - `neoforge:flammable` (`ignite_odds`, `burn_odds`): fire asks a mod's fire hook first, then this
   map, then vanilla's table. Burn odds are clamped to 300, as a hook's answer is.
-- `neoforge:oxidizables` (`next_oxidation_stage`): the stage a random tick weathers a block to, its
-  properties kept. A mapped block weathers only where the game's weathering already ticks it
-  (vanilla's copper blocks), so naming another block does not make it age by itself.
-- `neoforge:waxables` (`waxed`): the twin honeycomb waxes a block to, for the player's honeycomb
-  and the dispenser's, its properties kept.
+- `neoforge:oxidizables` (`next_oxidation_stage`, optional `generate_block_transform`): the stage a
+  random tick weathers a block to, its properties kept. A mapped block weathers only where the
+  game's weathering already ticks it (vanilla's copper blocks), so naming another block does not
+  make it age by itself. `generate_block_transform` false still weathers forward, but records no
+  scrape step, so an axe does not take the block back.
+- `neoforge:waxables` (`waxed`, optional `generate_block_transform`): the twin honeycomb waxes a
+  block to, for the player's honeycomb and the dispenser's, its properties kept.
+  `generate_block_transform` false still waxes forward, and the twin still counts as waxed, but
+  records no wax-off step, so an axe does not take the wax off.
 
 The axe reads the inverse maps before its own transform table: the oxidation inverse scrapes one
 stage back, the waxing inverse takes the wax off. They are derived from the forward maps on every
-load, never declared. Where several blocks share a next stage or a waxed twin, the one with the
-lowest block registry id is the one given back. That is a Horizon choice: NeoForge keeps whichever
-its map iteration met last.
+load, never declared, and only from entries whose `generate_block_transform` is absent or true.
+Where several blocks share a next stage or a waxed twin, the one with the lowest block registry id
+among those that generate a transform is the one given back. That is a Horizon choice: NeoForge
+keeps whichever its map iteration met last. A present `generate_block_transform` that is not a
+boolean skips the whole entry with a warning naming the map and the block.
 
 Random-tick oxidation, honeycomb, dispenser waxing and the axe each move exactly one step, so a
 chain that loops only alternates there. Lightning resets a struck block along the whole oxidation
@@ -208,7 +214,7 @@ provider with its predicates, `disallowed_faces`, `sound`, `particle`, `loot`, `
 - An entry that can't be read is left out with an error in the log; the others still load.
 - Horizon clients get the map, so they predict the use.
 
-`generate_block_transform` and `block_transform_appenders` are not read
+`block_transform_appenders` is not read
 yet ([arismoko/horizon#3359](https://github.com/arismoko/horizon/issues/3359)).
 
 `host.biome_key("minecraft:plains")` resolves a `BiomeKey` in the installed

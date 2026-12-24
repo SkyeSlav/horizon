@@ -214,3 +214,40 @@ fn lightning_cleans_a_chain_that_only_the_oxidizables_map_names() {
     b.set_block_maps(None);
     assert_eq!(strike(&mut w, end), end);
 }
+
+/// A waxable whose entry says `generate_block_transform` false still waxes
+/// forward and still counts as waxed, but the axe has no mapped wax-off.
+#[test]
+#[ignore = "daily"]
+fn a_waxable_without_a_generated_transform_is_still_waxed_on_the_installed_maps() {
+    let f = fixture();
+    let w = World::new(f);
+    let b = w.b();
+    let _uninstall = Uninstall::new(b);
+    let stair_props = [
+        ("facing", "east"),
+        ("half", "top"),
+        ("shape", "straight"),
+        ("waterlogged", "false"),
+    ];
+    let stairs = w.id("stone_brick_stairs", &stair_props);
+    let mossy = w.id("mossy_stone_brick_stairs", &stair_props);
+    let one_way = json!({
+        "waxed": "minecraft:mossy_stone_brick_stairs",
+        "generate_block_transform": false
+    });
+    let rank = |name: &str| {
+        b.table
+            .block_by_name(name)
+            .map_or(u32::MAX, |id| u32::from(id.0))
+    };
+    b.set_block_maps(Some(Arc::new(BlockMaps::from_values(
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        [("minecraft:stone_brick_stairs", &one_way)],
+        rank,
+    ))));
+    assert_eq!(b.mapped_waxed(stairs), Some(mossy));
+    assert_eq!(b.mapped_unwaxed(mossy), None);
+    assert!(b.is_waxed(mossy));
+}
