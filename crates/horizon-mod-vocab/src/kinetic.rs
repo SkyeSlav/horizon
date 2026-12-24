@@ -278,8 +278,10 @@ impl LinkStep {
     }
 }
 
-/// [`disagrees`] for a stated link, whose ratio can make both speeds tiny:
-/// the tolerance is relative only, so opposite tiny speeds still conflict.
+/// [`disagrees`] for a network holding a stated link, whose ratio can make
+/// both speeds tiny: the tolerance is relative only, so opposite tiny
+/// speeds still conflict, including where a shaft edge closes the cycle.
+/// Adjacency-only networks keep the absolute floor in [`disagrees`].
 fn link_disagrees(a: f32, b: f32) -> bool {
     (a - b).abs() > 1e-4 * a.abs().max(b.abs())
 }
@@ -516,6 +518,13 @@ impl KineticGraph {
                 }
             }
         }
+        // A stated link can scale speeds below the adjacency tolerance
+        // floor, so every edge of a linked network compares relatively.
+        let linked = component.iter().any(|at| {
+            self.links
+                .get(at)
+                .is_some_and(|partners| partners.keys().any(|next| component.contains(next)))
+        });
         let mut stress_capacity = 0.0f32;
         let mut stress_impact = 0.0f32;
         for at in &component {
@@ -552,11 +561,7 @@ impl KineticGraph {
                     conflicted = true;
                     continue;
                 };
-                let disagrees = if link.is_some() {
-                    link_disagrees
-                } else {
-                    disagrees
-                };
+                let disagrees = if linked { link_disagrees } else { disagrees };
                 match assigned.get(&next) {
                     None => {
                         assigned.insert(next, candidate);
@@ -985,10 +990,7 @@ mod tests {
             );
             assert_eq!(graph, before);
         }
-        assert_eq!(
-            graph.resolve_at([0, 0, 0]).expect("source").node_count,
-            1
-        );
+        assert_eq!(graph.resolve_at([0, 0, 0]).expect("source").node_count, 1);
         assert_eq!(graph.resolve_at([6, 0, 0]).expect("far").node_count, 1);
     }
 
@@ -1054,7 +1056,10 @@ mod tests {
             KineticNode::shaft(Direction::East).generating(64.0, 100.0),
         );
         assert_eq!(
-            graph.resolve_at([6, 0, 0]).expect("still unlinked").node_count,
+            graph
+                .resolve_at([6, 0, 0])
+                .expect("still unlinked")
+                .node_count,
             1
         );
         graph
@@ -1072,11 +1077,17 @@ mod tests {
         assert_eq!(graph.neighbours([1, 0, 0]), vec![[0, 0, 0], [2, 0, 0]]);
         let mut distant = distant_pulleys();
         assert_eq!(
-            distant.resolve_at([0, 0, 0]).expect("unlinked source").node_count,
+            distant
+                .resolve_at([0, 0, 0])
+                .expect("unlinked source")
+                .node_count,
             1
         );
         assert_eq!(
-            distant.resolve_at([6, 0, 0]).expect("unlinked far").node_count,
+            distant
+                .resolve_at([6, 0, 0])
+                .expect("unlinked far")
+                .node_count,
             1
         );
         assert_eq!(distant.speed_at([6, 0, 0]), 0.0);
@@ -1148,5 +1159,39 @@ mod tests {
         assert!(!graph.resolve_at([0, 0, 0]).expect("source").conflicted);
         graph.link([6, 0, 0], [0, 6, 0], -1.0).expect("third belt");
         assert!(graph.resolve_at([0, 0, 0]).expect("source").conflicted);
+    }
+
+    #[test]
+    fn opposite_tiny_speeds_conflict_across_a_shaft_in_a_linked_network() {
+        // Two belts assign opposite tiny speeds to adjacent shafts; the
+        // shaft edge between them closes the cycle and must conflict too,
+        // not accept the pair under the adjacency tolerance floor.
+        let mut graph = KineticGraph::new();
+        graph.insert(
+            [0, 5, 0],
+            KineticNode::shaft(Direction::East).generating(64.0, 100.0),
+        );
+        graph.insert([6, 0, 0], KineticNode::shaft(Direction::East));
+        graph.insert([7, 0, 0], KineticNode::shaft(Direction::East));
+        let slow = 2.0f32.powi(-24);
+        graph.link([0, 5, 0], [6, 0, 0], slow).expect("first belt");
+        graph
+            .link([0, 5, 0], [7, 0, 0], -slow)
+            .expect("second belt");
+        let info = graph.resolve_at([6, 0, 0]).expect("a belted shaft");
+        assert!(info.conflicted);
+        assert_eq!(info.signed_speed_rpm, 0.0);
+        // Adjacency alone keeps the old floor: two tiny opposite sources
+        // on one shaft line do not conflict.
+        let mut plain = KineticGraph::new();
+        plain.insert(
+            [0, 0, 0],
+            KineticNode::shaft(Direction::East).generating(64.0 * slow, 100.0),
+        );
+        plain.insert(
+            [1, 0, 0],
+            KineticNode::shaft(Direction::East).generating(-64.0 * slow, 100.0),
+        );
+        assert!(!plain.resolve_at([0, 0, 0]).expect("source").conflicted);
     }
 }
