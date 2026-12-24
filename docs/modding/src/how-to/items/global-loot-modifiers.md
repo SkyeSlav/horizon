@@ -1,7 +1,13 @@
 # Global loot modifiers
 
 NeoForge global loot modifiers add drops to loot a pack does not own. Horizon
-loads the built-in `neoforge:add_table` slice.
+loads the built-in `neoforge:add_table` slice in the legacy global-list
+format described here. NeoForge 26.4's current format, where modifier files
+are discovered directly, sorted by `priority`, and carry a singular
+`condition`, is not loaded yet: a file with a `condition` or `priority`
+field is a load error naming the file, so it never runs without its
+condition. List the modifier in the global list and write its conditions
+as a `conditions` array instead.
 
 ## Files
 
@@ -44,8 +50,9 @@ A nested table rolled from inside another table, including the table named by
 
 ## Load errors
 
-An unknown modifier type, a missing `table`, or malformed JSON is a load error
-that names the file. Other modifiers still load and apply.
+An unknown modifier type, a missing `table`, malformed JSON, or a
+current-format `condition` or `priority` field is a load error that names
+the file. Other modifiers still load and apply.
 
 ## Out of scope
 

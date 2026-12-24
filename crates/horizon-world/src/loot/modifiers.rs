@@ -1,6 +1,10 @@
-//! NeoForge global loot modifiers: files at
-//! `data/<namespace>/loot_modifiers/<name>.json`, enabled and ordered by
-//! `data/neoforge/loot_modifiers/global_loot_modifiers.json`.
+//! NeoForge global loot modifiers in the legacy global-list format:
+//! files at `data/<namespace>/loot_modifiers/<name>.json`, enabled and
+//! ordered by `data/neoforge/loot_modifiers/global_loot_modifiers.json`,
+//! with a `conditions` array. NeoForge 26.4's current format (direct
+//! discovery sorted by `priority`, a singular `condition`) is not this
+//! slice; a file carrying those markers is a load error naming the
+//! file, never a modifier silently running without its condition.
 //!
 //! The built-in `neoforge:add_table` type rolls another loot table and
 //! appends its items to a root roll. Nested table rolls, including the
@@ -241,6 +245,17 @@ fn parse_modifier(
     let Some(kind) = value.get("type").and_then(Value::as_str) else {
         return Err(format!("loot modifier {file}: missing \"type\""));
     };
+    // The current NeoForge format's markers: reading this file as a
+    // legacy modifier would drop its singular condition and run it on
+    // every table, so refuse it by name instead.
+    for marker in ["condition", "priority"] {
+        if value.get(marker).is_some() {
+            return Err(format!(
+                "loot modifier {file}: \"{marker}\" is the current NeoForge format, \
+                 which this slice does not load; use the legacy global list with \"conditions\""
+            ));
+        }
+    }
     let conditions = match value.get("conditions") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(list)) => list.clone(),

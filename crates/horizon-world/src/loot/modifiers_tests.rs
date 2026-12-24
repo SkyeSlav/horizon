@@ -281,6 +281,59 @@ fn an_unknown_modifier_type_names_the_file_and_other_modifiers_still_apply() {
 }
 
 #[test]
+fn a_current_format_modifier_names_the_file_and_never_runs_unconditioned() {
+    // NeoForge 26.4's singular `condition` (and `priority` discovery)
+    // is not this slice: listed in a legacy global list, the file must
+    // be refused by name, not run on every table without its condition.
+    let (root, data) = load_root(
+        "current-format",
+        &[
+            (
+                "data/minecraft/loot_table/entities/pig.json",
+                &item_table("minecraft:porkchop"),
+            ),
+            (
+                "data/test/loot_table/ham.json",
+                &item_table("minecraft:cooked_porkchop"),
+            ),
+            (
+                "data/test/loot_table/gem.json",
+                &item_table("minecraft:diamond"),
+            ),
+            (
+                "data/test/loot_modifiers/current.json",
+                r#"{"type":"neoforge:add_table","priority":10,"condition":{"condition":"minecraft:random_chance","chance":0.0},"table":"test:gem"}"#,
+            ),
+            (
+                "data/test/loot_modifiers/pig_ham.json",
+                r#"{"type":"neoforge:add_table","table":"test:ham"}"#,
+            ),
+            (
+                "data/neoforge/loot_modifiers/global_loot_modifiers.json",
+                r#"{"entries":["test:current","test:pig_ham"]}"#,
+            ),
+        ],
+    );
+    assert!(
+        data.global_loot_modifiers().errors.iter().any(|e| {
+            e.contains("data/test/loot_modifiers/current.json") && e.contains("current NeoForge")
+        }),
+        "{:?}",
+        data.global_loot_modifiers().errors
+    );
+    let items = data.roll_entity(
+        "minecraft:entities/pig",
+        &mut LegacyRandom::new(6),
+        &EntityLootParams::default(),
+    );
+    assert_eq!(
+        ids(&items),
+        ["minecraft:porkchop", "minecraft:cooked_porkchop"]
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_missing_modifier_table_names_the_file_and_other_modifiers_still_apply() {
     let (root, data) = load_root(
         "missing",
