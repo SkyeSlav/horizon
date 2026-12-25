@@ -1,6 +1,4 @@
 ids = [
-    "type:BlockProviderOf",
-    "type:EntityProviderOf",
     "type:ItemProviderOf",
     "type:ItemProviderOf.ItemStorage",
 ]
