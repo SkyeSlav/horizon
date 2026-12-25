@@ -21,8 +21,8 @@
 //! networks that sleep while idle.
 use crate::content::resource::{Ends, move_once};
 use crate::{
-    BlockSide, Capability, CapabilityKey, ITEMS, ItemResource, LevelRef, ResourceHandler,
-    ServerHost, Transaction,
+    BlockSide, Capability, CapabilityKey, ITEM_ITEMS, ITEMS, ItemCapabilityKey, ItemResource,
+    LevelRef, ResourceHandler, ServerHost, Transaction,
 };
 use std::marker::PhantomData;
 
@@ -222,6 +222,21 @@ pub const STORAGE: CapabilityKey<dyn ItemStorage> = CapabilityKey {
             None => Box::new(GameStorage(at)) as Box<dyn ItemStorage>,
             Some(_) => Box::new(Slots(slots)),
         })
+    }),
+    fallback: None,
+    crossing: None,
+    handler: PhantomData,
+};
+
+/// Items by kind at an [`ItemPlace`](crate::ItemPlace): a shulker box, bundle or declared `item_container`'s
+/// [`ItemStorage`]. The game answers it for every item [`ITEM_ITEMS`] reaches, wrapping those
+/// slots; a mod's bulk store item answers it with a provider of its own
+/// (`item_capability(&ITEM_STORAGE, ..)`). An item with slots and a store of its own registers
+/// its provider `before_game`, or the slots answer first.
+pub const ITEM_STORAGE: ItemCapabilityKey<dyn ItemStorage> = ItemCapabilityKey {
+    name: "horizon:item_storage",
+    default: Some(|host, place, _stack| {
+        Some(Box::new(Slots(place.capability(host, &ITEM_ITEMS)?)) as Box<dyn ItemStorage>)
     }),
     fallback: None,
     crossing: None,
@@ -518,7 +533,7 @@ mod tests {
     use super::*;
     use crate::prelude::ItemsHost;
     use crate::testing::FakeHost;
-    use crate::{HostTransaction, Identifier, ItemStack, Tag};
+    use crate::{Hand, HostTransaction, Identifier, ItemPlace, ItemStack, Tag};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::hash::BuildHasher;
@@ -942,5 +957,44 @@ mod tests {
         assert_eq!(counts.len(), 4);
         assert_eq!(counts[&r[0]], 2, "stone of any count is one key");
         assert_eq!(counts[&named], 2, "the patch keys its own entry");
+    }
+
+    #[test]
+    fn item_storage_covers_shulker_boxes_and_not_bundles_or_plain_items() {
+        let (mut host, _) = host_with(&[
+            "minecraft:shulker_box",
+            "minecraft:red_shulker_box",
+            "minecraft:bundle",
+            "minecraft:stone",
+        ]);
+        let key = |host: &FakeHost, id: &str| {
+            host.item_key(&Identifier::parse(id).unwrap()).unwrap()
+        };
+        assert!(ITEM_STORAGE.covers(&host, key(&host, "minecraft:shulker_box")));
+        assert!(ITEM_STORAGE.covers(&host, key(&host, "minecraft:red_shulker_box")));
+        assert!(!ITEM_STORAGE.covers(&host, key(&host, "minecraft:bundle")));
+        assert!(!ITEM_STORAGE.covers(&host, key(&host, "minecraft:stone")));
+        host.registries.item_slots("minecraft:shulker_box", 27);
+        let shulker = key(&host, "minecraft:shulker_box");
+        let stone = key(&host, "minecraft:stone");
+        let player = host.join(1, 1);
+        player
+            .slots
+            .insert(0, ItemStack::new(shulker, 1).unwrap());
+        let hand = ItemPlace::PlayerHand {
+            player: 1,
+            hand: Hand::Main,
+        };
+        {
+            let host: &mut dyn ServerHost = &mut host;
+            assert!(hand.capability(host, &ITEM_STORAGE).is_some());
+        }
+        host.players
+            .get_mut(1)
+            .unwrap()
+            .slots
+            .insert(0, ItemStack::new(stone, 1).unwrap());
+        let host: &mut dyn ServerHost = &mut host;
+        assert!(hand.capability(host, &ITEM_STORAGE).is_none());
     }
 }

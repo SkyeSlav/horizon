@@ -135,7 +135,7 @@ impl PartRegistrar {
                 name,
                 id,
             )
-            || (name == crate::ITEM_ITEMS.name
+            || ((name == crate::ITEM_ITEMS.name || name == crate::ITEM_STORAGE.name)
                 && self.parts.default_item_containers.contains_key(id))
     }
 }
