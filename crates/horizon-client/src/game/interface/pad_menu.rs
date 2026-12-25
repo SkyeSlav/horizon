@@ -1522,8 +1522,12 @@ impl Game<'_> {
             .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.05));
         self.pad.menu.last_poll = Some(now);
         self.key_focus_frame();
-        let in_menu =
-            self.pad_in_menu() && (self.settings.controller.enabled || self.pad.menu.keyboard);
+        // A touch-opened on-screen keyboard (part 9b) also keeps the menu
+        // state alive without a controller, or it would close itself here.
+        let in_menu = self.pad_in_menu()
+            && (self.settings.controller.enabled
+                || self.pad.menu.keyboard
+                || self.touch_menu.osk_touch);
         if !in_menu {
             let menu = &mut self.pad.menu;
             menu.keyboard = false;
@@ -2305,7 +2309,7 @@ impl Game<'_> {
     }
 
     /// Horizon's own keyboard over the focused field.
-    fn pad_open_horizon_keyboard(&mut self) {
+    pub(super) fn pad_open_horizon_keyboard(&mut self) {
         let suggests = self.screen == Screen::Chat && self.title.is_none() && !self.dialog_open();
         self.pad.menu.osk = Some(Keyboard::new(self.pad_enter_keeps_typing(), suggests));
         self.pad.menu.osk_screen = self.key_screen();
@@ -2359,7 +2363,7 @@ impl Game<'_> {
     /// What a key of the on-screen keyboard does: the same as a typed key in
     /// the field that has focus. Maps OSK output to `TextEntry` and dispatches
     /// through the same sinks; closing rule below is pad-side and unchanged.
-    fn pad_osk_output(&mut self, out: osk::Output) {
+    pub(super) fn pad_osk_output(&mut self, out: osk::Output) {
         use osk::Output;
         let is_enter = matches!(out, Output::Enter | Output::Done);
         let check_keyboard_close = match out {
@@ -2434,8 +2438,10 @@ impl Game<'_> {
             let options = &self.ui.options;
             keyboard.draw(&mut ui, at_top, options.pad_glyphs);
             ui.finish();
+            self.draw_touch_aux(batch);
             return;
         }
+        self.draw_touch_aux(batch);
         if !self.pad.in_use && !self.pad.menu.keyboard {
             return;
         }

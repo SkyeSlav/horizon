@@ -250,7 +250,7 @@ impl Game<'_> {
     /// screens read as well as the physical keys, then put both back. The
     /// pad's only way to send Shift or Ctrl, so it can't fall out of step
     /// with what the keyboard sends.
-    pub(super) fn pad_with_modifier<T>(
+    pub(in crate::game) fn pad_with_modifier<T>(
         &mut self,
         key: KeyCode,
         f: impl FnOnce(&mut Self) -> T,

@@ -47,7 +47,9 @@ impl Game<'_> {
 
     /// Allow the input method only while a text box has focus.
     pub(super) fn sync_ime(&mut self) {
-        let want = self.text_field_focused();
+        // While the on-screen keyboard is up it is the keyboard: the system
+        // input method stays off, so the two never stack (part 9b).
+        let want = self.text_field_focused() && self.pad.menu.osk.is_none();
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
