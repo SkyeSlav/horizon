@@ -1872,6 +1872,13 @@ pub struct OptionsUi {
     /// when it last moved: the handle follows the pointer while the option
     /// keeps its stepped value, then snaps to it (`resetValue`).
     slider_value: Option<(Opt, f32, Instant)>,
+    /// A touch press is driving: pressing a slider grabs it without the
+    /// value jumping to the finger, and dragging adjusts by the finger's
+    /// travel from the grab point (menu touch, parts 9a/11b).
+    pub touch_relative_drag: bool,
+    /// The grabbed slider and how far the finger sat from its value, in
+    /// slider units, when the touch press landed.
+    touch_slider_grab: Option<(Opt, f32)>,
     /// The pointer's last y while a scrollbar is held.
     pub(crate) scrollbar_drag_y: Option<f32>,
     /// Key Binds: the mapping waiting for a key (`MOD_KEY` for a registered mod key).
@@ -2017,6 +2024,8 @@ impl Default for OptionsUi {
             shift: false,
             modifiers: 0,
             slider_value: None,
+            touch_relative_drag: false,
+            touch_slider_grab: None,
             scrollbar_drag_y: None,
             selected_key: None,
             selected_mod_key: None,
@@ -3744,10 +3753,25 @@ impl OptionsUi {
                         Act::None => {}
                     }
                 }
-                WKind::Slider { opt, .. } => {
+                WKind::Slider { opt, value, .. } => {
                     self.can_change_value = true;
                     self.dragging = Some(*opt);
-                    let v = ui::slider_value(wd.x, wd.w, x);
+                    let raw = ui::slider_value(wd.x, wd.w, x);
+                    let v = if self.touch_relative_drag {
+                        if drag {
+                            match self.touch_slider_grab {
+                                Some((grabbed, offset)) if grabbed == *opt => {
+                                    (raw - offset).clamp(0.0, 1.0)
+                                }
+                                _ => *value,
+                            }
+                        } else {
+                            self.touch_slider_grab = Some((*opt, raw - *value));
+                            *value
+                        }
+                    } else {
+                        raw
+                    };
                     self.slider_value = Some((*opt, v, Instant::now()));
                     drag_slider(*opt, s, v, &mut events);
                 }

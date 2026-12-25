@@ -119,7 +119,7 @@ impl Game<'_> {
             .map_or([1280, 720], |r| [r.config.width, r.config.height])
     }
 
-    /// A touch event while playing (menus are part 9a/11b and do nothing yet).
+    /// A touch event while playing (menus are parts 9a/11b, `menu_touch`).
     pub(super) fn play_touch(&mut self, touch: Touch) {
         // A finger that landed before another device took over does not
         // keep steering: its release is the next poll's clear. A fresh
