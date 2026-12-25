@@ -38,8 +38,8 @@ impl Game<'_> {
     }
 
     /// The whisper targets a mod keeps `sender`'s (`name`) line `message` from: each is asked
-    /// once (`native_whisper_recipient`). Empty, asking nobody, when no mod listens. No
-    /// player's state is swapped in.
+    /// once (`native_whisper_recipient`). Empty, asking nobody, when no mod listens. The
+    /// sender's turn may be active (a guest packet or command runs as them).
     pub(in crate::game) fn whisper_hidden_from(
         &mut self,
         sender: u128,

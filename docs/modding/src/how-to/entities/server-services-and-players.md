@@ -409,11 +409,14 @@ restricts who may whisper whom): the `whisper_recipient` hook is asked once per 
 line is sent, with the `sender`, `sender_name`, the `message` the recipient would see and the `recipient`. Set `hidden`
 and that one target is not sent the incoming line; the sender's outgoing line is still sent, once per target, and the
 command result is unchanged, so an ignored sender cannot probe whether they are being ignored. It covers every
-player-to-player path: a guest's packet, a command, captured command output, and region roster targets. Console,
-command-block, and other non-player whispers are not asked and are always delivered. It composes with
+player-to-player path: a guest's packet, a command, captured command output, region roster targets, and a command
+another region forwarded for its targets. Console, command-block,
+and other non-player whispers are not asked and are always delivered. It composes with
 `player_hide_messages` of `PlayerMessageKind::Whisper`: either control hiding the line is enough, and neither changes
 the other's state. With no listener nothing is asked or allocated. A wasm listener's fault or timeout answers nothing,
-so the line is sent.
+so the line is sent. The sender's state may be swapped in: a guest's packet and command paths ask inside that guest's
+turn, so work that must run outside every player's hook (respawning, say) has to be deferred, to `server_tick` for
+example.
 
 `player.respawn(host)` presses the Respawn button for a dead player, as their client's does (`PERFORM_RESPAWN`): they
 are placed at their respawn point or the world spawn and `player_respawned` is heard. Call it outside every player's

@@ -610,24 +610,29 @@ fn a_multi_target_whisper_hides_only_the_asked_target() {
             lines(&hidden);
             lines(&other);
             whisper(game, 12, "msg @a hello");
-            let asked = std::mem::take(&mut *asked.lock().unwrap());
-            assert!(
-                asked.iter().any(|(_, _, _, to)| *to == 13)
-                    && asked.iter().any(|(_, _, _, to)| *to == 14),
-                "each target is asked independently: {asked:?}"
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [
+                    (12, "guest12".to_owned(), "hello".to_owned(), 12),
+                    (12, "guest12".to_owned(), "hello".to_owned(), 13),
+                    (12, "guest12".to_owned(), "hello".to_owned(), 14),
+                ],
+                "each target, the sender included, is asked exactly once"
             );
             assert_eq!(
                 lines(&hidden),
                 0,
                 "the asked target is not sent the incoming line"
             );
-            assert!(
-                lines(&other) >= 1,
+            assert_eq!(
+                lines(&other),
+                1,
                 "the other target still gets the incoming line"
             );
-            assert!(
-                lines(&sender) >= 2,
-                "the sender still gets one outgoing line per target"
+            assert_eq!(
+                lines(&sender),
+                4,
+                "three outgoing lines plus the allowed self-whisper incoming line"
             );
         });
     });
@@ -691,27 +696,100 @@ fn a_hidden_self_whisper_keeps_the_outgoing_line_only() {
                 [(12, "guest12".to_owned(), "hello".to_owned(), 12)],
                 "the sender is asked as a target"
             );
+            // Through the command dispatcher in the guest's own turn, not
+            // the packet fast path `guest_command` takes for a plain `msg`:
+            // the captured branch records the outgoing line and withholds
+            // the hidden incoming copy.
             game.cmds.record_own_chat = true;
-            game.chat_capture = Some(Vec::new());
-            game.lan_acting = Some(12);
-            game.lan_acting_uuid = Some(12);
-            game.guest_command(12, "msg guest12 captured", None);
-            game.run_guest_commands();
-            let captured = game.chat_capture.take().unwrap();
+            let (ok, captured) = game
+                .run_guest_command_told(crate::game::lan_actions::GuestCommand {
+                    conn: 12,
+                    command: "msg guest12 captured".into(),
+                    permission: 4,
+                    integrated: true,
+                    quiet: false,
+                })
+                .unwrap();
+            assert!(ok);
             let plains: Vec<String> = captured.iter().map(|line| line.plain()).collect();
+            assert_eq!(plains.len(), 1, "only the outgoing copy: {plains:?}");
             assert!(
-                plains.iter().any(|line| line.contains("captured")),
+                plains[0].contains("captured"),
                 "the outgoing captured copy stays: {plains:?}"
             );
-            assert_eq!(
-                plains.len(),
-                1,
-                "the hidden incoming captured copy is withheld: {plains:?}"
-            );
-            game.lan_acting = None;
-            game.lan_acting_uuid = None;
         });
     });
+}
+
+/// Sets or clears the sender's whisper mask when asked, then answers continue.
+struct MaskOnAsk(bool);
+
+#[mod_api::__subscriptions]
+impl Hooks for MaskOnAsk {
+    fn whisper_recipient(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut WhisperRecipientEvent<'_>,
+    ) -> Flow {
+        if event.sender == event.recipient
+            && let Some(player) = host.player(event.sender)
+        {
+            let kinds: &[mod_api::PlayerMessageKind] = if self.0 {
+                &[mod_api::PlayerMessageKind::Whisper]
+            } else {
+                &[]
+            };
+            host.player_hide_messages(player, kinds);
+        }
+        Flow::Continue
+    }
+}
+
+/// A listener that changes the sender's whisper mask and answers continue
+/// governs the captured self-whisper copy too: the mask is read after the
+/// hook, as hub delivery reads it, not from a pre-hook snapshot.
+#[test]
+#[ignore = "daily"]
+fn a_mask_changed_by_the_hook_governs_the_captured_self_copy() {
+    for (hide_on_ask, hidden_before, expected) in [(true, false, 1), (false, true, 2)] {
+        let mods = vec![mod_api::ModEntry::new(
+            "mask-on-ask",
+            Box::new(MaskOnAsk(hide_on_ask)),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let (sender, _other) = two_guests(game);
+                lines(&sender);
+                if hidden_before {
+                    let player = game.player(12).expect("guest 12 is online");
+                    assert!(
+                        game.player_hide_messages(
+                            player,
+                            &[mod_api::PlayerMessageKind::Whisper]
+                        )
+                    );
+                }
+                game.cmds.record_own_chat = true;
+                let (ok, captured) = game
+                    .run_guest_command_told(crate::game::lan_actions::GuestCommand {
+                        conn: 12,
+                        command: "msg guest12 captured".into(),
+                        permission: 4,
+                        integrated: true,
+                        quiet: false,
+                    })
+                    .unwrap();
+                assert!(ok);
+                assert_eq!(
+                    captured.len(),
+                    expected,
+                    "hide_on_ask={hide_on_ask} hidden_before={hidden_before}: {:?}",
+                    captured.iter().map(|line| line.plain()).collect::<Vec<_>>()
+                );
+            });
+        });
+    }
 }
 
 /// `player_hide_messages` with Whisper still withholds when the hook answers continue, and
@@ -799,15 +877,17 @@ fn a_hidden_roster_whisper_sends_no_incoming_line() {
             let (sender, _recipient) = two_guests(game);
             lines(&sender);
             let (tx, remote) = mpsc::channel();
+            // A player another hub holds, under a name no local guest has, so
+            // the packet path itself derives the roster target and its UUID.
             let entry = horizon_client::lan::RosterEntry {
                 conn: 99,
                 uuid: 13,
-                name: "guest13".into(),
+                name: "remote13".into(),
                 entity_id: 99,
                 sender: PlayerSender::new(tx, Arc::default()),
                 info: play::PlayerInfo {
                     uuid: 13,
-                    name: Some("guest13".into()),
+                    name: Some("remote13".into()),
                     ..Default::default()
                 },
                 latency: Arc::new(AtomicI32::new(0)),
@@ -816,23 +896,18 @@ fn a_hidden_roster_whisper_sends_no_incoming_line() {
                 scoreboard: None,
                 place: None,
             };
-            let hidden = game.whisper_hidden_from(12, "guest12", "hello", &[13]);
-            assert_eq!(hidden, [13], "the roster target is asked and hidden");
-            let i = game
-                .lan
+            game.lan
                 .as_ref()
                 .unwrap()
                 .hub
-                .guests
-                .iter()
-                .position(|g| g.uuid == 12)
-                .unwrap();
-            game.lan.as_ref().unwrap().hub.whisper_roster(
-                i,
-                &[entry],
-                &Text::literal("hello"),
-                false,
-                &hidden,
+                .lan
+                .shared
+                .roster_set(entry);
+            whisper(game, 12, "msg remote13 hello");
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [(12, "guest12".to_owned(), "hello".to_owned(), 13)],
+                "the roster target is asked by its roster UUID"
             );
             assert_eq!(
                 lines(&sender),
