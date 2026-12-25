@@ -836,20 +836,26 @@ fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
         .copied()
         .position(|start| start > 256)
         .expect("a later page starts past the old 256 cap");
-    // Pressing the forward arrow onto that page reports its first recipe
-    // index as the PanelEvent::Page payload, not the page number.
+    // Every dummy recipe is the same height, so each full page holds the
+    // same count and a page's first index is that count times its number:
+    // the expected payload without reading it back from the slices.
+    let per_page = starts[1] - starts[0];
+    let expected = (later * per_page) as u32;
+    assert_eq!(expected as usize, starts[later]);
+    // Pressing the forward arrow onto that page emits PanelEvent::Page
+    // with its first recipe index, not the page number.
     pages.page = later - 1;
     let forward = layout.arrows()[1];
-    let turn = Game::page_turn(&pages, &layout, (forward.0 + 1.0, forward.1 + 1.0))
+    let event = Game::page_press(&mut pages, &layout, (forward.0 + 1.0, forward.1 + 1.0))
         .expect("the forward arrow turns the page");
-    assert_eq!(turn.0, later);
-    assert_eq!(turn.1 as usize, starts[later]);
+    assert_eq!(pages.page, later);
+    assert_eq!(event, BrowserEvent::Page(expected));
     assert!(
-        turn.1 > 256,
+        expected > 256,
         "PanelEvent::Page reports the first shown recipe, past the old cap"
     );
     assert_ne!(
-        turn.1 as usize, later,
+        expected as usize, later,
         "the payload is a recipe index, not the page number"
     );
     let cached = pages.cached(&layout);

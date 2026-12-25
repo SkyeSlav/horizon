@@ -1313,20 +1313,24 @@ impl Game<'_> {
         }
     }
 
-    /// A press on a page arrow: the page it turns to and the first recipe
-    /// index `PanelEvent::Page` reports for it, none elsewhere.
-    fn page_turn(pages: &Pages, layout: &Layout, cursor: (f32, f32)) -> Option<(usize, u32)> {
+    /// A press on a page arrow: turns the page and gives the event the
+    /// handler sends for it, `PanelEvent::Page` with the first recipe
+    /// index of the page turned to, none elsewhere.
+    fn page_press(pages: &mut Pages, layout: &Layout, cursor: (f32, f32)) -> Option<BrowserEvent> {
         let cached = pages.cached(layout);
         let pages_n = cached.slices.len();
         let page = pages.page.min(pages_n - 1);
         let [back_arrow, forward] = layout.arrows();
-        if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
-            Some((page - 1, cached.slices[page - 1].start as u32))
+        let to = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
+            page - 1
         } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
-            Some((page + 1, cached.slices[page + 1].start as u32))
+            page + 1
         } else {
-            None
-        }
+            return None;
+        };
+        let first_recipe = cached.slices[to].start as u32;
+        pages.page = to;
+        Some(BrowserEvent::Page(first_recipe))
     }
 
     /// A press on the recipes: true when it hit one of their parts.
@@ -1350,14 +1354,15 @@ impl Game<'_> {
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             return true;
         }
-        let turn_target = Self::page_turn(pages, layout, cursor);
-        if let Some((to, first_recipe)) = turn_target {
-            if let Some(p) = self.panel.recipes.as_mut() {
-                p.page = to;
-            }
+        let page_event = self
+            .panel
+            .recipes
+            .as_mut()
+            .and_then(|pages| Self::page_press(pages, layout, cursor));
+        if let Some(event) = page_event {
             self.audio
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
-            self.panel_event(owner, BrowserEvent::Page(first_recipe));
+            self.panel_event(owner, event);
             return true;
         }
         if let Some((tab, _, _)) = self.recipe_tab_hovered(layout) {
