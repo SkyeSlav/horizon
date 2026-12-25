@@ -21,6 +21,13 @@ pub struct BlockMaps {
     /// Every waxed twin the waxables map names, including those whose entry
     /// said `generate_block_transform` false and so have no unwax step.
     waxed: HashSet<String>,
+    /// Every next stage the oxidizables map names, including one reached only
+    /// by an entry that said `generate_block_transform` false, so the stage
+    /// keeps its weathering classification with no scrape step.
+    oxidation_stages: HashSet<String>,
+    /// Next stages whose only entries said `generate_block_transform` false:
+    /// no inverse was generated, so no reader may invent the step back.
+    scrape_omitted: HashSet<String>,
 }
 
 /// `minecraft:` for an id written without a namespace.
@@ -86,8 +93,10 @@ impl BlockMaps {
     /// one with the lowest `rank` (its block registry id) is the one scraping
     /// or unwaxing gives back, a Horizon choice where NeoForge keeps whichever
     /// its map iteration met last. `generate_block_transform` false on an
-    /// oxidizable or waxable records the forward step and skips the inverse,
-    /// so the axe has no mapped scrape or wax-off for that target. A present
+    /// oxidizable or waxable records the forward step and skips generating
+    /// that entry's inverse, so the axe has no mapped scrape or wax-off from
+    /// it; another entry sharing the target may still generate one, and the
+    /// axe's own transform table can still apply. A present
     /// non-boolean is skipped with a warning naming map and block. An oxidation
     /// chain that loops (a block its own next stage included) is refused with
     /// an error naming the map and the blocks: its scraping steps are left
@@ -114,10 +123,14 @@ impl BlockMaps {
                 generate_block_transform(value),
             ) {
                 (Some(next), Some(generate)) => {
+                    let next = full(next);
+                    maps.oxidation_stages.insert(next.clone());
                     if generate {
-                        inverse(&mut maps.scrapes_to, full(next), block, &rank);
+                        inverse(&mut maps.scrapes_to, next.clone(), block, &rank);
+                    } else {
+                        maps.scrape_omitted.insert(next.clone());
                     }
-                    maps.oxidizes_to.insert(block.to_owned(), full(next));
+                    maps.oxidizes_to.insert(block.to_owned(), next);
                 }
                 _ => {
                     log::warn!("Horizon: neoforge:oxidizables {block}: not an Oxidizable, skipped")
@@ -146,6 +159,8 @@ impl BlockMaps {
                 maps.scrapes_to.remove(block);
             }
         }
+        maps.scrape_omitted
+            .retain(|stage| !maps.scrapes_to.contains_key(stage));
         maps
     }
     /// Whether no map gives any block a value.
@@ -176,6 +191,17 @@ impl BlockMaps {
     /// a twin whose entry said `generate_block_transform` false.
     fn is_waxed(&self, block: &str) -> bool {
         self.waxed.contains(block)
+    }
+    /// Whether the oxidizables map names `block` as a next stage, including
+    /// one reached only by a `generate_block_transform` false entry.
+    pub fn is_oxidation_stage(&self, block: &str) -> bool {
+        self.oxidation_stages.contains(block)
+    }
+    /// Whether every entry naming `block` as a next stage said
+    /// `generate_block_transform` false, so the step back was omitted on
+    /// purpose and naming must not invent it.
+    pub fn scrape_omitted(&self, block: &str) -> bool {
+        self.scrape_omitted.contains(block)
     }
 }
 
@@ -347,11 +373,17 @@ mod tests {
         let maps = BlockMaps::from_values([], [("test:tin", &one_way)], [], |_| 0);
         assert_eq!(maps.next_oxidation("test:tin"), Some("test:tin_dull"));
         assert_eq!(maps.previous_oxidation("test:tin_dull"), None);
+        // The terminal stage keeps its weathering classification, and the
+        // omitted step back is recorded so naming cannot invent it.
+        assert!(maps.is_oxidation_stage("test:tin_dull"));
+        assert!(maps.scrape_omitted("test:tin_dull"));
 
         let two_way = json!({"next_oxidation_stage": "test:tin_dull"});
         let maps = BlockMaps::from_values([], [("test:tin", &two_way)], [], |_| 0);
         assert_eq!(maps.next_oxidation("test:tin"), Some("test:tin_dull"));
         assert_eq!(maps.previous_oxidation("test:tin_dull"), Some("test:tin"));
+        assert!(maps.is_oxidation_stage("test:tin_dull"));
+        assert!(!maps.scrape_omitted("test:tin_dull"));
     }
 
     #[test]

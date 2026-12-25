@@ -251,3 +251,83 @@ fn a_waxable_without_a_generated_transform_is_still_waxed_on_the_installed_maps(
     assert_eq!(b.mapped_unwaxed(mossy), None);
     assert!(b.is_waxed(mossy));
 }
+
+/// A stage reached only by a `generate_block_transform` false entry keeps its
+/// weathering classification, so a strike on the terminal stage still starts
+/// the cleaning walks, but the omitted step back is not invented by registry
+/// naming for a vanilla copper stage either.
+#[test]
+#[ignore = "daily"]
+fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
+    let f = fixture();
+    let mut w = World::new(f);
+    let b = w.b();
+    let _uninstall = Uninstall::new(b);
+    let at = BlockPos::new(4, 8, 4);
+    let rank = |name: &str| {
+        b.table
+            .block_by_name(name)
+            .map_or(u32::MAX, |id| u32::from(id.0))
+    };
+    // Vanilla naming alone would step weathered back to exposed; the false
+    // entry omits that step, so lightning from oxidized stops at weathered.
+    let one_way = json!({
+        "next_oxidation_stage": "minecraft:weathered_copper",
+        "generate_block_transform": false
+    });
+    b.set_block_maps(Some(Arc::new(BlockMaps::from_values(
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        [("minecraft:exposed_copper", &one_way)],
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        rank,
+    ))));
+    let weathered = w.id("weathered_copper", &[]);
+    let oxidized = w.id("oxidized_copper", &[]);
+    {
+        let sim = b.sim(&mut w.level, &mut w.ticks);
+        assert_eq!(sim.copper_stepped(weathered, false), None);
+        assert_eq!(sim.copper_stepped(oxidized, true), Some(weathered));
+    }
+    w.put(at, oxidized);
+    b.sim(&mut w.level, &mut w.ticks).lightning_clear_copper(at);
+    assert_eq!(w.get(at), weathered);
+
+    // A custom terminal stage reached only by a false entry: the strike
+    // leaves it standing but still starts the walks, cleaning a neighbor.
+    let start = w.id("stone_bricks", &[]);
+    let middle = w.id("cracked_stone_bricks", &[]);
+    let end = w.id("mossy_stone_bricks", &[]);
+    let to_middle = json!({ "next_oxidation_stage": "minecraft:cracked_stone_bricks" });
+    let to_end = json!({
+        "next_oxidation_stage": "minecraft:mossy_stone_bricks",
+        "generate_block_transform": false
+    });
+    b.set_block_maps(Some(Arc::new(BlockMaps::from_values(
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        [
+            ("minecraft:stone_bricks", &to_middle),
+            ("minecraft:cracked_stone_bricks", &to_end),
+        ],
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        rank,
+    ))));
+    let mut neighbors = Vec::new();
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                if (x, y, z) != (0, 0, 0) {
+                    let pos = at.offset(x, y, z);
+                    w.put(pos, middle);
+                    neighbors.push(pos);
+                }
+            }
+        }
+    }
+    w.put(at, end);
+    b.sim(&mut w.level, &mut w.ticks).lightning_clear_copper(at);
+    assert_eq!(w.get(at), end);
+    assert!(
+        neighbors.iter().any(|pos| w.get(*pos) == start),
+        "the walks cleaned no neighbor"
+    );
+}

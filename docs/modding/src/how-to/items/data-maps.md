@@ -158,12 +158,16 @@ files on every server data load, merged as your own maps are, and each load repl
 - `neoforge:oxidizables` (`next_oxidation_stage`, optional `generate_block_transform`): the stage a
   random tick weathers a block to, its properties kept. A mapped block weathers only where the
   game's weathering already ticks it (vanilla's copper blocks), so naming another block does not
-  make it age by itself. `generate_block_transform` false still weathers forward, but records no
-  scrape step, so an axe does not take the block back.
+  make it age by itself. `generate_block_transform` false still weathers forward, but that entry
+  generates no scrape step: the axe gets no mapped step back from it, and lightning stops at the
+  omitted step. Another entry sharing the stage may still generate one, and the axe's own
+  transform table can still apply to a block it already knows.
 - `neoforge:waxables` (`waxed`, optional `generate_block_transform`): the twin honeycomb waxes a
   block to, for the player's honeycomb and the dispenser's, its properties kept.
   `generate_block_transform` false still waxes forward, and the twin still counts as waxed, but
-  records no wax-off step, so an axe does not take the wax off.
+  that entry generates no wax-off step: the axe gets no mapped wax-off from it. Another entry
+  sharing the twin may still generate one, and the axe's own transform table can still apply to
+  a block it already knows.
 
 The axe reads the inverse maps before its own transform table: the oxidation inverse scrapes one
 stage back, the waxing inverse takes the wax off. They are derived from the forward maps on every
