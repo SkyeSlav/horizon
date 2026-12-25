@@ -32,6 +32,28 @@ const CLASSIC_BUTTON: f32 = 20.0;
 /// Items a panel may hold.
 const ITEMS: usize = 65536;
 
+/// The page counter between the arrows: `page/pages` while it fits the room
+/// the arrows leave, the page alone when the full counter would draw over
+/// them (a late page of a full 65536-item list on a narrow panel), and
+/// nothing when even that does not fit.
+pub(super) fn page_counter(
+    page: usize,
+    pages: usize,
+    room: f32,
+    width: impl Fn(&str) -> f32,
+) -> String {
+    let full = format!("{}/{pages}", page + 1);
+    if width(&full) <= room {
+        return full;
+    }
+    let alone = format!("{}", page + 1);
+    if width(&alone) <= room {
+        alone
+    } else {
+        String::new()
+    }
+}
+
 /// The browser's overlay selected while painting its contents.
 pub(super) enum BrowserTooltip {
     Text(String),
@@ -653,7 +675,10 @@ impl Game<'_> {
                 square,
                 classic,
             );
-            let text = format!("{}/{pages}", page + 1);
+            let arrow = if square || classic { 20.0 } else { 12.0 };
+            let text = page_counter(page, pages, layout.nav.1 - 2.0 * arrow, |text| {
+                HudBatch::text_width(atlas, text)
+            });
             let w = HudBatch::text_width(atlas, &text);
             let x = (layout.nav.0 + (layout.nav.1 - w) / 2.0).floor();
             batch.text(

@@ -9,7 +9,7 @@ use super::{
         NativeRecipeLayout as BrowserLayout, NativeRecipeResult as BrowserResult,
         NativeRecipeView as BrowserRecipe, PanelEvent as BrowserEvent,
     },
-    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside},
+    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside, page_counter},
 };
 use horizon_client::{
     hud::{HudBatch, rgba},
@@ -910,7 +910,9 @@ impl Game<'_> {
                 );
                 horizon_client::widgets::record(label, [x, y, 12.0, 17.0], true);
             }
-            let text = format!("{}/{pages_n}", page + 1);
+            let text = page_counter(page, pages_n, layout.width() - 24.0, |text| {
+                HudBatch::text_width(atlas, text)
+            });
             let w = HudBatch::text_width(atlas, &text);
             let x = (layout.grid.0 + (layout.width() - w) / 2.0).floor();
             batch.text(atlas, &text, x, layout.arrows_y + 5.0, u32::MAX, true);
@@ -1311,6 +1313,22 @@ impl Game<'_> {
         }
     }
 
+    /// A press on a page arrow: the page it turns to and the first recipe
+    /// index `PanelEvent::Page` reports for it, none elsewhere.
+    fn page_turn(pages: &Pages, layout: &Layout, cursor: (f32, f32)) -> Option<(usize, u32)> {
+        let cached = pages.cached(layout);
+        let pages_n = cached.slices.len();
+        let page = pages.page.min(pages_n - 1);
+        let [back_arrow, forward] = layout.arrows();
+        if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
+            Some((page - 1, cached.slices[page - 1].start as u32))
+        } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
+            Some((page + 1, cached.slices[page + 1].start as u32))
+        } else {
+            None
+        }
+    }
+
     /// A press on the recipes: true when it hit one of their parts.
     pub(super) fn browser_recipes_press(
         &mut self,
@@ -1332,21 +1350,7 @@ impl Game<'_> {
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             return true;
         }
-        let (pages_n, page, turn_target) = {
-            let cached = pages.cached(layout);
-            let pages_n = cached.slices.len();
-            let page = pages.page.min(pages_n - 1);
-            let [back_arrow, forward] = layout.arrows();
-            let turn = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
-                Some((page - 1, cached.slices[page - 1].start as u32))
-            } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
-                Some((page + 1, cached.slices[page + 1].start as u32))
-            } else {
-                None
-            };
-            (pages_n, page, turn)
-        };
-        let _ = (pages_n, page);
+        let turn_target = Self::page_turn(pages, layout, cursor);
         if let Some((to, first_recipe)) = turn_target {
             if let Some(p) = self.panel.recipes.as_mut() {
                 p.page = to;

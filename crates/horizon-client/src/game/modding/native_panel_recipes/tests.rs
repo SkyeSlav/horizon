@@ -836,15 +836,21 @@ fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
         .copied()
         .position(|start| start > 256)
         .expect("a later page starts past the old 256 cap");
-    pages.page = later;
-    let first = {
-        let cached = pages.cached(&layout);
-        cached.slices[pages.page.min(cached.slices.len() - 1)].start
-    };
-    assert_eq!(first, starts[later]);
+    // Pressing the forward arrow onto that page reports its first recipe
+    // index as the PanelEvent::Page payload, not the page number.
+    pages.page = later - 1;
+    let forward = layout.arrows()[1];
+    let turn = Game::page_turn(&pages, &layout, (forward.0 + 1.0, forward.1 + 1.0))
+        .expect("the forward arrow turns the page");
+    assert_eq!(turn.0, later);
+    assert_eq!(turn.1 as usize, starts[later]);
     assert!(
-        first > 256,
+        turn.1 > 256,
         "PanelEvent::Page reports the first shown recipe, past the old cap"
+    );
+    assert_ne!(
+        turn.1 as usize, later,
+        "the payload is a recipe index, not the page number"
     );
     let cached = pages.cached(&layout);
     assert_eq!(
@@ -852,4 +858,16 @@ fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
         Some(300),
         "the last page still covers the recipes the old cap would have dropped"
     );
+}
+
+/// A late page counter fits between the arrows of a narrow panel: the full
+/// `page/pages` gives way to the page alone, and to nothing when even that
+/// is wider than the room the arrows leave.
+#[test]
+fn a_late_page_counter_fits_between_the_arrows() {
+    // Four columns leave 48 GUI pixels between the 12-pixel arrows; the
+    // default font draws `3276/3277` about 54 wide.
+    assert_eq!(page_counter(3275, 3277, 48.0, approx_width), "3276");
+    assert_eq!(page_counter(0, 3277, 48.0, approx_width), "1/3277");
+    assert_eq!(page_counter(3275, 3277, 12.0, approx_width), "");
 }
