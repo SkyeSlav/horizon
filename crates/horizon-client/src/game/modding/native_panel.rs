@@ -1002,7 +1002,8 @@ impl Game<'_> {
         })
     }
     /// A key `key` (`key.keyboard.r`) went down: over an item on a container
-    /// screen, a native mod's panel hears it as a `Key` event.
+    /// screen, a native mod's panel hears it as a `Key` event; over a fluid
+    /// well of a recipe it hears `KeyOverFluid`.
     pub(super) fn native_panel_key(&mut self, key: &str) {
         if !matches!(self.screen, Screen::Inventory | Screen::Creative)
             || self.title.is_some()
@@ -1016,7 +1017,31 @@ impl Game<'_> {
         if let Some(stack) = self.mod_browser_pointed() {
             let key = key.to_owned();
             self.panel_event(&owner, BrowserEvent::Key { key, stack });
+        } else if let Some((recipe, slot, fluid)) = self.mod_browser_pointed_fluid() {
+            let key = key.to_owned();
+            self.panel_event(
+                &owner,
+                BrowserEvent::KeyOverFluid {
+                    key,
+                    recipe,
+                    slot,
+                    fluid,
+                },
+            );
         }
+    }
+    /// The fluid well under the pointer on a recipe panel, for `KeyOverFluid`.
+    fn mod_browser_pointed_fluid(&mut self) -> Option<(u32, u32, mod_api::FluidStack)> {
+        self.panel.recipes.as_ref()?;
+        let cursor = self.cursor.input();
+        let batch = self.browser_batch()?;
+        let layout = self
+            .browser_sync()
+            .and_then(|_| self.browser_layout(&batch))?;
+        if !inside(cursor, layout.area) {
+            return None;
+        }
+        self.recipe_pointed_fluid(&layout)
     }
 }
 

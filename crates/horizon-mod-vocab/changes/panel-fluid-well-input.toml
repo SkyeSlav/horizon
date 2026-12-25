@@ -1,0 +1,6 @@
+ids = [
+    "type:PanelEvent",
+    "type:PanelEvent.KeyOverFluid",
+]
+why = "Additive (#28538): plain recipe fluid wells now report PanelEvent::SlotClicked at indices appended after slots, results, and extra wells, and a key over a fluid well reports the new PanelEvent::KeyOverFluid case, marked since wire revision 6 so mods built against revision 5 or earlier are never handed a case they cannot read. Growing PanelEvent changes its compiled wire layout, so wasm mods rebuild. Existing variants, fields, and slot indices keep their meanings."
+migrate = "Additive. Existing panel mods are unaffected. A recipe viewer that wants fluid navigation handles SlotClicked at the appended fluid indices and matches KeyOverFluid for show-recipes and show-uses keys over fluids."
