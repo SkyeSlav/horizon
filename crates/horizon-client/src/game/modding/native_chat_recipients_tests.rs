@@ -739,7 +739,7 @@ impl Hooks for MaskOnAsk {
             } else {
                 &[]
             };
-            host.player_hide_messages(player, kinds);
+            player.hide_messages(host, kinds);
         }
         Flow::Continue
     }
@@ -764,10 +764,7 @@ fn a_mask_changed_by_the_hook_governs_the_captured_self_copy() {
                 if hidden_before {
                     let player = game.player(12).expect("guest 12 is online");
                     assert!(
-                        game.player_hide_messages(
-                            player,
-                            &[mod_api::PlayerMessageKind::Whisper]
-                        )
+                        game.player_hide_messages(player, &[mod_api::PlayerMessageKind::Whisper])
                     );
                 }
                 game.cmds.record_own_chat = true;
@@ -896,13 +893,7 @@ fn a_hidden_roster_whisper_sends_no_incoming_line() {
                 scoreboard: None,
                 place: None,
             };
-            game.lan
-                .as_ref()
-                .unwrap()
-                .hub
-                .lan
-                .shared
-                .roster_set(entry);
+            game.lan.as_ref().unwrap().hub.lan.shared.roster_set(entry);
             whisper(game, 12, "msg remote13 hello");
             assert_eq!(
                 std::mem::take(&mut *asked.lock().unwrap()),

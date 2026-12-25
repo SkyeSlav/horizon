@@ -135,12 +135,7 @@ impl Game<'_> {
                         (guest.uuid, guest.name.clone(), uuids)
                     })
                     .unwrap_or((0, String::new(), Vec::new()));
-                self.whisper_hidden_from(
-                    sender_uuid,
-                    &sender_name,
-                    &message.plain(),
-                    &target_uuids,
-                )
+                self.whisper_hidden_from(sender_uuid, &sender_name, &message.plain(), &target_uuids)
             } else {
                 Vec::new()
             };
