@@ -227,7 +227,7 @@ pub const STORAGE: CapabilityKey<dyn ItemStorage> = CapabilityKey {
         // The game's own slots are asked in one pass each; a mod's ITEMS, slot by slot.
         Some(match slots.owner {
             None => Box::new(GameStorage(at)) as Box<dyn ItemStorage>,
-            Some(_) => Box::new(Slots::slots(slots)),
+            Some(_) => Box::new(Slots::plain(slots)),
         })
     }),
     fallback: None,
@@ -254,7 +254,7 @@ pub const ITEM_STORAGE: ItemCapabilityKey<dyn ItemStorage> = ItemCapabilityKey {
         Some(Box::new(if bundle {
             Slots::bundle(slots)
         } else {
-            Slots::slots(slots)
+            Slots::plain(slots)
         }) as Box<dyn ItemStorage>)
     }),
     fallback: None,
@@ -348,7 +348,7 @@ struct Slots {
 }
 
 impl Slots {
-    fn slots(inner: Capability<dyn ResourceHandler<ItemResource>>) -> Self {
+    fn plain(inner: Capability<dyn ResourceHandler<ItemResource>>) -> Self {
         Self {
             inner,
             bundle: false,
@@ -1189,7 +1189,7 @@ mod tests {
     fn a_wrapped_handler_overanswering_aborts_the_transfer() {
         let (mut host, r) = host_with(&["minecraft:stone"]);
         let wrapped = |held: Option<ItemResource>| Capability {
-            handler: Box::new(Slots::slots(Capability {
+            handler: Box::new(Slots::plain(Capability {
                 handler: Box::new(Overanswers(held)) as Box<dyn ResourceHandler<ItemResource>>,
                 owner: Some("overmod"),
             })) as Box<dyn ItemStorage>,
