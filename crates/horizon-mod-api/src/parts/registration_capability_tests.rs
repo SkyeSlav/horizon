@@ -560,7 +560,8 @@ mod builtin_proxy_tests {
                     error.contains("contradict_items")
                         && error.contains("horizon:items")
                         && error.contains("proxyable=false")
-                        && error.contains("contradicting")
+                        && error.contains("built-in proxyable=true mark Horizon seeds")
+                        && error.contains("remove the explicit proxyable=false mark")
                 }),
                 "{errors:?}"
             );
