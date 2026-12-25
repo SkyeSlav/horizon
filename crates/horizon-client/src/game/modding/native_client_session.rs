@@ -533,23 +533,38 @@ impl Game<'_> {
         Some(self.inventory.clone())
     }
 
-    /// True when `id` is in `tree` and its parent chain reaches a root.
-    /// Bounded by the tree length so a cycle cannot loop forever. Used by
-    /// both local advancement reads so they agree on which ids are held.
-    fn advancement_chain_reaches_root(tree: &horizon_client::advancements::Tree, id: &str) -> bool {
-        let Some(mut current) = tree.get(id) else {
-            return false;
-        };
-        for _ in 0..=tree.list.len() {
-            match current.parent.as_deref() {
-                None => return true,
-                Some(parent) => match tree.get(parent) {
+    /// True when the entry at `index` has a parent chain reaching a root.
+    /// Results are memoized in `known` across one enumeration, so a deep
+    /// valid chain costs one walk in total, not one per node; a chain that
+    /// enters a cycle or an absent parent reaches no root. Used by both
+    /// local advancement reads so they agree on which ids are held.
+    fn advancement_chain_reaches_root(
+        tree: &horizon_client::advancements::Tree,
+        index: usize,
+        known: &mut std::collections::HashMap<usize, bool>,
+    ) -> bool {
+        let mut path = Vec::new();
+        let mut current = index;
+        let reaches = loop {
+            if let Some(known) = known.get(&current) {
+                break *known;
+            }
+            if path.contains(&current) {
+                break false;
+            }
+            path.push(current);
+            match tree.list[current].parent.as_deref() {
+                None => break true,
+                Some(parent) => match tree.find_id(parent) {
                     Some(next) => current = next,
-                    None => return false,
+                    None => break false,
                 },
             }
+        };
+        for node in path {
+            known.insert(node, reaches);
         }
-        false
+        reaches
     }
 
     /// The local player's synced progress on advancement `id`, from the tree and
@@ -562,10 +577,11 @@ impl Game<'_> {
     ) -> Option<mod_api::AdvancementProgress> {
         self.native_session()?;
         let tree = &self.adv.tree;
-        let advancement = tree.get(&id.to_string())?;
+        let index = tree.find_id(&id.to_string())?;
+        let advancement = &tree.list[index];
         // A held child whose parent chain does not reach a root is not part of
         // the tree the screen shows: treat it as unknown.
-        if !Self::advancement_chain_reaches_root(tree, &advancement.id) {
+        if !Self::advancement_chain_reaches_root(tree, index, &mut Default::default()) {
             return None;
         }
         Some(super::advancements::progress_snapshot(
@@ -581,11 +597,22 @@ impl Game<'_> {
         self.native_session()?;
         let tree = &self.adv.tree;
         let mut ids = Vec::new();
+        let mut known = std::collections::HashMap::new();
         for advancement in &tree.list {
-            if !Self::advancement_chain_reaches_root(tree, &advancement.id) {
+            let Ok(id) = mod_api::Identifier::parse(&advancement.id) else {
+                continue;
+            };
+            if ids.contains(&id) {
                 continue;
             }
-            if let Ok(id) = mod_api::Identifier::parse(&advancement.id) {
+            // List an id only when the single-id read resolves that same
+            // canonical spelling to an entry reaching a root: a raw spelling
+            // the lookup cannot find (`:foo`), or one it resolves to a
+            // different entry, must not promise progress it cannot read.
+            let Some(index) = tree.find_id(&id.to_string()) else {
+                continue;
+            };
+            if Self::advancement_chain_reaches_root(tree, index, &mut known) {
                 ids.push(id);
             }
         }
@@ -2555,6 +2582,32 @@ pub(super) mod tests {
                 "a parent cycle is excluded from the list"
             );
             listed_matches_progress(game, &[cycle_a, cycle_b]);
+
+            // Raw spellings arriving as a packet: a bare id and its canonical
+            // twin list once, and a spelling the progress lookup cannot find
+            // (`:foo`) stays out instead of promising an unreadable id.
+            game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
+                reset: true,
+                added: vec![
+                    wire("example", None, vec![vec!["done"]]),
+                    wire("minecraft:example", None, vec![vec!["done"]]),
+                    wire(":foo", None, vec![vec!["done"]]),
+                ],
+                removed: Vec::new(),
+                progress: Vec::new(),
+                show: false,
+            }))
+            .unwrap();
+            let example = mod_api::Identifier::parse("minecraft:example").unwrap();
+            let foo = mod_api::Identifier::parse("minecraft:foo").unwrap();
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![example.clone()]),
+                "the bare and canonical spellings list once; `:foo` stays out"
+            );
+            assert!(game.local_advancement_progress(&example).is_some());
+            assert_eq!(game.local_advancement_progress(&foo), None);
+            listed_matches_progress(game, &[example, foo]);
 
             // The same pair arriving as a packet never enters the tree.
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
