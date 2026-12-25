@@ -18,12 +18,16 @@ pub struct BlockMaps {
     scrapes_to: HashMap<String, String>,
     waxes_to: HashMap<String, String>,
     unwaxes_to: HashMap<String, String>,
-    /// Every waxed twin the waxables map names, including those whose entry
-    /// said `generate_block_transform` false and so have no unwax step.
+    /// Every waxed twin the waxables map names, including one whose only
+    /// entries said `generate_block_transform` false, so no unwax step was
+    /// generated for it; another entry sharing the twin may still generate
+    /// one.
     waxed: HashSet<String>,
     /// Every next stage the oxidizables map names, including one reached only
-    /// by an entry that said `generate_block_transform` false, so the stage
-    /// keeps its weathering classification with no scrape step.
+    /// by entries that said `generate_block_transform` false, so the stage
+    /// keeps its weathering classification although no scrape step was
+    /// generated for it; another entry sharing the stage may still generate
+    /// one.
     oxidation_stages: HashSet<String>,
     /// Next stages whose only entries said `generate_block_transform` false:
     /// no inverse was generated, so no reader may invent the step back.
