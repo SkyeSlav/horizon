@@ -52,6 +52,11 @@ fn write_pack(root: &std::path::Path, pack: &str, rel: &str, file: &Value) {
 }
 
 fn stage(game: &mut Game<'_>, reload: bool, resources: &std::path::Path) {
+    // A world open builds the command registries before staging its tables
+    // (`open_world_datapacks`); the data map load resolves the
+    // `minecraft:block_transformer` registry against them, so without this
+    // the appenders map is left out as a registry the game doesn't name.
+    game.build_registries();
     let packs = game.reload_datapacks(false, &[]).unwrap();
     game.world_tables = game
         .stage_world_tables(&packs, reload, resources)
