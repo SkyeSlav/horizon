@@ -378,11 +378,18 @@ fn apply_file(
     path: &str,
 ) -> bool {
     let registry = ty.registry.as_str();
-    let (Some(root), Some(values)) = (file.as_object(), file.get("values")) else {
+    let Some(root) = file.as_object() else {
         return false;
     };
-    let Some(values) = values.as_object() else {
-        return false;
+    // `DataMapFile` defaults a missing `values` to empty, so a removal-only
+    // (or replace-only) file still applies; a present non-object is refused.
+    let empty = serde_json::Map::new();
+    let values = match file.get("values") {
+        None => &empty,
+        Some(values) => match values.as_object() {
+            Some(values) => values,
+            None => return false,
+        },
     };
     if root.get("replace").and_then(Value::as_bool) == Some(true) {
         map.clear();
@@ -427,7 +434,19 @@ fn apply_file(
             if replace || ty.merger == DataMapMerger::Replace {
                 map.insert(entry, value.clone());
             } else if let Some(existing) = map.get_mut(&entry) {
-                merge_value(existing, value.clone(), ty.merger);
+                if ty.merger == DataMapMerger::ListAppend
+                    && existing.is_array()
+                    && !value.is_array()
+                {
+                    // A non-list cannot append: keep the earlier packs' list
+                    // instead of replacing it with a value the reader drops.
+                    log::error!(
+                        "Horizon: {path}: {}: {entry}: expected a list to append: earlier list kept",
+                        ty.id
+                    );
+                } else {
+                    merge_value(existing, value.clone(), ty.merger);
+                }
             } else {
                 map.insert(entry, value.clone());
             }

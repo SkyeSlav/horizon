@@ -53,8 +53,18 @@ fn bind_entry(
     warn: bool,
 ) -> bool {
     let sound = data["sound"].as_str().and_then(parse_identifier);
-    let result = if super::data_map_json::to_tag(data).is_err() {
+    // JSON-to-tag conversion alone does not enforce network NBT limits (a
+    // retained string past 65,535 modified UTF-8 bytes, say): check the wire
+    // encoding here so one unencodable entry is left out instead of failing
+    // the whole staged snapshot at publication. The aggregate snapshot limit
+    // stays an atomic refusal there.
+    let tag = super::data_map_json::to_tag(data);
+    let result = if tag.is_err() {
         Err("a null or an oversized number".to_owned())
+    } else if tag.is_ok_and(|tag| {
+        horizon_core::nbt::write_network(&tag, horizon_core::nbt::Limits::network()).is_err()
+    }) {
+        Err("cannot be sent to clients (network NBT limits)".to_owned())
     } else if let Some(sound) = sound.filter(|sound| !known_sound(sound)) {
         Err(format!("unknown sound_event {sound}"))
     } else {

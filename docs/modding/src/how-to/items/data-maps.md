@@ -229,7 +229,9 @@ value is a bare list of the same `BlockTransformData` entries a transformer file
 - The transformer's own list still comes first; appenders run next; transformables last. The
   axe's derived scrape and wax-off steps keep their current precedence.
 - An empty list is valid and appends nothing. A value that is not a list, or an entry that
-  cannot bind, is left out with an error; sibling entries and other transformers still load.
+  cannot bind or cannot be sent to clients, is left out with an error; sibling entries and
+  other transformers still load, and a later pack's non-list value leaves an earlier pack's
+  list for that transformer in place. A file with only `remove` (no `values`) still applies.
 - A tag key expands to that tag's transformer ids. A key the registry does not hold never fires.
 - Horizon clients get the map, so they predict the use. A reload replaces the bound store.
 

@@ -1,8 +1,7 @@
 #![cfg(test)]
 //! `neoforge:block_transform_appenders` from a world's data packs to a held tool, and over the wire.
-use crate::game::native_data_maps::DataMaps;
 use crate::game::{Game, Hit, native_entity_refs::tests::with_game};
-use horizon_client::{chunk::Chunk, data_maps_net::SyncedDataMaps, items::ItemStack};
+use horizon_client::{chunk::Chunk, items::ItemStack};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -144,44 +143,46 @@ fn pack_appenders_follow_list_merge_order_and_reach_clients() {
         stage(game, false, &resources);
 
         let made = |used: Option<(String, String, Option<String>, u32)>| used.map(|used| used.0);
-        for side in ["server", "client"] {
-            assert_eq!(
-                used(game, AXE, "minecraft:glass", UP),
-                Some((
-                    "minecraft:emerald_block".into(),
-                    "minecraft:block.anvil.use".into(),
-                    Some("minecraft:till/rooted_dirt".into()),
-                    3
-                )),
-                "{side}: tag predicate"
-            );
-            assert_eq!(
-                made(used(game, HOE, "minecraft:bricks", UP)).as_deref(),
-                Some("minecraft:gold_block"),
-                "{side}: own list beats appenders and transformables"
-            );
-            assert_eq!(
-                made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
-                Some("minecraft:sand"),
-                "{side}: appenders beat transformables"
-            );
-            assert_eq!(
-                made(used(game, AXE, "minecraft:cobblestone", UP)).as_deref(),
-                Some("minecraft:stone"),
-                "{side}: earlier pack append wins"
-            );
-            let tables = Arc::get_mut(game.world_tables.as_mut().unwrap()).unwrap();
-            let bytes = tables.data_maps.sync_snapshot().unwrap().unwrap().encode();
-            let sent = SyncedDataMaps::decode(&bytes.unwrap()).unwrap();
-            let mut received = DataMaps::from_synced(sent);
-            received
-                .bind_synced_transformables(game.pack.assets.registry, Some(&tables.bound.files));
-            received.bind_synced_block_transform_appenders(
-                game.pack.assets.registry,
-                Some(&tables.bound.files),
-            );
-            tables.data_maps = received;
-        }
+        // The snapshot and definitions a client receives, installed through
+        // the production remote path at the end of this test.
+        let (client_bytes, definitions) = {
+            let tables = game.world_tables.as_ref().unwrap();
+            (
+                tables
+                    .data_maps
+                    .sync_snapshot()
+                    .unwrap()
+                    .unwrap()
+                    .encode()
+                    .unwrap(),
+                tables.bound.files.clone(),
+            )
+        };
+        assert_eq!(
+            used(game, AXE, "minecraft:glass", UP),
+            Some((
+                "minecraft:emerald_block".into(),
+                "minecraft:block.anvil.use".into(),
+                Some("minecraft:till/rooted_dirt".into()),
+                3
+            )),
+            "server: tag predicate"
+        );
+        assert_eq!(
+            made(used(game, HOE, "minecraft:bricks", UP)).as_deref(),
+            Some("minecraft:gold_block"),
+            "server: own list beats appenders and transformables"
+        );
+        assert_eq!(
+            made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
+            Some("minecraft:sand"),
+            "server: appenders beat transformables"
+        );
+        assert_eq!(
+            made(used(game, AXE, "minecraft:cobblestone", UP)).as_deref(),
+            Some("minecraft:stone"),
+            "server: earlier pack append wins"
+        );
 
         write_pack(
             root.path(),
@@ -222,11 +223,13 @@ fn pack_appenders_follow_list_merge_order_and_reach_clients() {
                 "minecraft:shovel": [match_block("minecraft:bricks", "minecraft:sand")]
             }}),
         );
+        // No file-level `replace` here: that would clear the whole map,
+        // shovel included, instead of testing the malformed axe value alone.
         write_pack(
             root.path(),
             "top",
             "data/neoforge/data_maps/block_transformer/block_transform_appenders.json",
-            &json!({"replace": true, "values": {}}),
+            &json!({"values": {}}),
         );
         stage(game, true, &resources);
         assert_eq!(
@@ -238,6 +241,72 @@ fn pack_appenders_follow_list_merge_order_and_reach_clients() {
             made(used(game, HOE, "minecraft:bricks", UP)).as_deref(),
             Some("minecraft:gold_block"),
             "empty appenders leave the transformer's own list"
+        );
+        assert_eq!(
+            made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
+            Some("minecraft:sand"),
+            "sibling transformer still loads"
+        );
+
+        // A higher pack's non-list value cannot append, so the earlier
+        // pack's list for that transformer stays.
+        write_pack(
+            root.path(),
+            "base",
+            "data/neoforge/data_maps/block_transformer/block_transform_appenders.json",
+            &json!({"values": {
+                "minecraft:axe": [match_block("minecraft:glass", "minecraft:stone")],
+                "minecraft:shovel": [match_block("minecraft:bricks", "minecraft:sand")]
+            }}),
+        );
+        write_pack(
+            root.path(),
+            "top",
+            "data/neoforge/data_maps/block_transformer/block_transform_appenders.json",
+            &json!({"values": {
+                "minecraft:axe": {"entries": [match_block("minecraft:glass", "minecraft:dirt")]}
+            }}),
+        );
+        stage(game, true, &resources);
+        assert_eq!(
+            made(used(game, AXE, "minecraft:glass", UP)).as_deref(),
+            Some("minecraft:stone"),
+            "higher non-list keeps the earlier list"
+        );
+        assert_eq!(
+            made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
+            Some("minecraft:sand"),
+            "sibling transformer still loads"
+        );
+
+        // An entry the network NBT encoder cannot send (a retained string
+        // past the wire limit) is left out alone; the staged load and its
+        // sibling entry still publish.
+        let mut unencodable = match_block("minecraft:glass", "minecraft:stone");
+        unencodable["extra"] = json!("x".repeat(65_536));
+        write_pack(
+            root.path(),
+            "base",
+            "data/neoforge/data_maps/block_transformer/block_transform_appenders.json",
+            &json!({"values": {
+                "minecraft:axe": [
+                    unencodable,
+                    match_block("minecraft:glass", "minecraft:emerald_block")
+                ],
+                "minecraft:shovel": [match_block("minecraft:bricks", "minecraft:sand")]
+            }}),
+        );
+        write_pack(
+            root.path(),
+            "top",
+            "data/neoforge/data_maps/block_transformer/block_transform_appenders.json",
+            &json!({"values": {}}),
+        );
+        stage(game, true, &resources);
+        assert_eq!(
+            made(used(game, AXE, "minecraft:glass", UP)).as_deref(),
+            Some("minecraft:emerald_block"),
+            "unencodable entry left out, sibling loads"
         );
         assert_eq!(
             made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
@@ -257,6 +326,38 @@ fn pack_appenders_follow_list_merge_order_and_reach_clients() {
             made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
             Some("minecraft:gravel"),
             "reload drops appenders and leaves transformables"
+        );
+
+        // The client side, through the production remote installation path:
+        // a remote session holding the definitions the server sent, the
+        // snapshot installed by `install_remote_data_maps`, and prediction
+        // reading the remote store through `Game::block_transform_appenders`.
+        let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "AppendersClient").unwrap();
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.remote.as_mut().unwrap().definitions = Some(definitions);
+        game.install_remote_data_maps(&client_bytes).unwrap();
+        assert_eq!(
+            used(game, AXE, "minecraft:glass", UP),
+            Some((
+                "minecraft:emerald_block".into(),
+                "minecraft:block.anvil.use".into(),
+                Some("minecraft:till/rooted_dirt".into()),
+                3
+            )),
+            "client: tag predicate"
+        );
+        assert_eq!(
+            made(used(game, SHOVEL, "minecraft:bricks", UP)).as_deref(),
+            Some("minecraft:sand"),
+            "client: appenders beat transformables"
+        );
+        assert_eq!(
+            made(used(game, AXE, "minecraft:cobblestone", UP)).as_deref(),
+            Some("minecraft:stone"),
+            "client: earlier pack append wins"
         );
     });
 }
