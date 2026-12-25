@@ -49,6 +49,12 @@ mod tests {
             assert!(r.is_item_capability_registered(&ITEM_ITEMS, &backpack));
             assert!(r.is_item_capability_registered(&ITEM_STORAGE, &backpack));
             assert_eq!(self.calls.load(Ordering::SeqCst), 0);
+            // A slot-only provider answers ITEM_STORAGE through its default too.
+            let slot_only = r.item_key("defaults:slot_only");
+            assert!(!r.is_item_capability_registered(&ITEM_STORAGE, &slot_only));
+            r.item_capability(&ITEM_ITEMS, "defaults:slot_only", |_, _| None);
+            assert!(r.is_item_capability_registered(&ITEM_ITEMS, &slot_only));
+            assert!(r.is_item_capability_registered(&ITEM_STORAGE, &slot_only));
         }
     }
 

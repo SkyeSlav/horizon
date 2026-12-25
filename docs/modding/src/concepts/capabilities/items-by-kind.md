@@ -27,7 +27,7 @@ reaches, wrapping those slots: a vanilla shulker box, a bundle, and an item decl
 `r.item_container`. A mod's `ITEM_ITEMS` provider is wrapped the same way. A mod's bulk store
 item (a disk, a cell) answers `ITEM_STORAGE` with a provider of its own
 (`r.item_capability(&ITEM_STORAGE, "mymod:disk", ..)`): register it `before_game` if the item
-also has slots. `ITEM_STORAGE.covers` counts a mod provider, a declared `item_container`, and
+also has slots. `ITEM_STORAGE.covers` counts an `ITEM_STORAGE` or `ITEM_ITEMS` mod provider, a declared `item_container`, and
 the vanilla shulker box types. A bundle answers at a place, but is not counted by type, as
 `ITEM_ITEMS` already draws that line because its default reads the stack. An item with no slot
 answer and no provider answers nothing, not an empty storage.

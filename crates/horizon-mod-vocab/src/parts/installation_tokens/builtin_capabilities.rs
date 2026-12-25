@@ -22,6 +22,11 @@ pub fn block_capability_dependency(name: &str) -> Option<&'static str> {
     crate::item::storage::default_source(name)
 }
 
+/// The item capability another built-in item default adapts, if any.
+pub fn item_capability_dependency(name: &str) -> Option<&'static str> {
+    crate::item::storage::item_default_source(name)
+}
+
 /// An energy capability's 32-bit or 64-bit twin, which its lookup falls back to.
 pub fn energy_twin(name: &str) -> Option<&'static str> {
     crate::item::long_energy_capability::energy_twin(name)

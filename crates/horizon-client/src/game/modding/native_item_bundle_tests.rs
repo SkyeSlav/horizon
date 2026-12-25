@@ -343,7 +343,12 @@ fn bundle_item_storage_transfers_by_kind_and_weight_refusal_is_partial() {
         let level = game.level("minecraft:overworld").unwrap();
         let chest = game.pack.assets.registry.default_state("minecraft:chest");
         assert_eq!(
-            game.level_set_block(level, [0, 64, 0], chest.unwrap(), BlockUpdateFlags::NEIGHBORS),
+            game.level_set_block(
+                level,
+                [0, 64, 0],
+                chest.unwrap(),
+                BlockUpdateFlags::NEIGHBORS
+            ),
             Ok(true)
         );
         let mut bundle = ItemStack::new("minecraft:bundle", 1);
@@ -369,25 +374,53 @@ fn bundle_item_storage_transfers_by_kind_and_weight_refusal_is_partial() {
 
         let mut full = ItemStack::new("minecraft:bundle", 1);
         full.data_mut().bundle_contents = vec![ItemStack::new("minecraft:ender_pearl", 16)];
-        game.lan.as_mut().unwrap().hub.guests.update(0, |guest| guest.inventory[0] = Some(full));
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.inventory[0] = Some(full));
         let chest_storage = level.capability(game, &STORAGE, [0, 64, 0], None).unwrap();
         let bundle_storage = place.capability(game, &ITEM_STORAGE).unwrap();
-        let moved = game.transaction(|host, tx| {
-            transfer(host, &chest_storage, &bundle_storage, &pearl, 3, tx)
-        });
+        let moved = game
+            .transaction(|host, tx| transfer(host, &chest_storage, &bundle_storage, &pearl, 3, tx));
         assert_eq!(moved, Ok(0), "a full bundle refuses by weight");
         assert_eq!(bundle_storage.amount(game, &pearl), Ok(16));
         assert_eq!(chest_storage.amount(game, &pearl), Ok(3));
 
         let mut almost = ItemStack::new("minecraft:bundle", 1);
         almost.data_mut().bundle_contents = vec![ItemStack::new("minecraft:ender_pearl", 15)];
-        game.lan.as_mut().unwrap().hub.guests.update(0, |guest| guest.inventory[0] = Some(almost));
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.inventory[0] = Some(almost));
         let bundle_storage = place.capability(game, &ITEM_STORAGE).unwrap();
-        let moved = game.transaction(|host, tx| {
-            transfer(host, &chest_storage, &bundle_storage, &pearl, 3, tx)
-        });
+        let moved = game
+            .transaction(|host, tx| transfer(host, &chest_storage, &bundle_storage, &pearl, 3, tx));
         assert_eq!(moved, Ok(1), "weight refusal lands as a partial move");
         assert_eq!(bundle_storage.amount(game, &pearl), Ok(16));
         assert_eq!(chest_storage.amount(game, &pearl), Ok(2));
+
+        // A different kind goes in through the shared slot-0 port too: 2 arrows
+        // in front do not refuse the chest's 2 pearls.
+        let mut mixed = ItemStack::new("minecraft:bundle", 1);
+        mixed.data_mut().bundle_contents = vec![ItemStack::new("minecraft:arrow", 2)];
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |guest| guest.inventory[0] = Some(mixed));
+        let bundle_storage = place.capability(game, &ITEM_STORAGE).unwrap();
+        let arrow = ItemResource::of(&ItemStack::new("minecraft:arrow", 1).try_into_api().unwrap());
+        assert_eq!(bundle_storage.space_for(game, &pearl), Ok(15));
+        let moved = game
+            .transaction(|host, tx| transfer(host, &chest_storage, &bundle_storage, &pearl, 3, tx));
+        assert_eq!(moved, Ok(2), "mixed-kind insertion through the port");
+        assert_eq!(bundle_storage.amount(game, &pearl), Ok(2));
+        assert_eq!(bundle_storage.amount(game, &arrow), Ok(2));
+        assert_eq!(chest_storage.amount(game, &pearl), Ok(0));
     });
 }
