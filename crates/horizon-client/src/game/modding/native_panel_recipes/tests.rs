@@ -1,3 +1,4 @@
+use super::super::native_panel::{fluid_in_area, panel_key_event};
 use super::*;
 
 fn approx_width(s: &str) -> f32 {
@@ -921,9 +922,11 @@ fn fluid_well_clicks_use_appended_slot_indices() {
 fn fluid_well_indices_follow_slots_results_and_extra_wells() {
     resolve_panel_fluids();
     let (stone, stone_item) = stone_pair();
+    // A two-wide grid, so both input slots are positioned: `Single` only
+    // positions input 0, and the filled slot 1 could not be hovered.
     let shown = Shown {
-        layout: BrowserLayout::Single,
-        width: 1,
+        layout: BrowserLayout::Grid,
+        width: 2,
         height: 1,
         slots: vec![
             Vec::new(),
@@ -1021,10 +1024,6 @@ fn same_fluid_input_and_output_keep_distinct_indices() {
 fn keys_over_fluid_wells_fire_key_over_fluid() {
     resolve_panel_fluids();
     let (stone, stone_item) = stone_pair();
-    let water = mod_api::FluidStack::new(
-        mod_api::__private::fluid_key("minecraft:water").unwrap(),
-        1000,
-    );
     let shown = Shown {
         layout: BrowserLayout::Single,
         width: 1,
@@ -1059,25 +1058,32 @@ fn keys_over_fluid_wells_fire_key_over_fluid() {
     let wells = pages.recipes[0].well_layout(layout.width());
     let slots = pages.recipes[0].slot_layout(layout.width());
     let key = "key.keyboard.r";
+    // The fluid the input well was built with, as shown.
+    let shown_fluid = pages.recipes[0].fluid_inputs[0].stack.clone();
+    // The production key dispatch (`native_panel_key`): the pointed item
+    // first, the fluid well only when no item is pointed at.
+    let key_event = |hover: RecipeHover<'_>| {
+        panel_key_event(
+            key,
+            recipe_hover_stack(&hover).map(|(sent, _)| sent),
+            || recipe_hover_fluid(&hover),
+        )
+    };
 
     let item_pos = slots.slot_pos(0).unwrap();
-    match recipe_hover_key(
+    match key_event(
         pages
             .hover_at(&layout, (item_pos.0 + 4.0, top + item_pos.1 + 4.0))
             .unwrap(),
-        key,
     ) {
         Some(BrowserEvent::Key { key: k, stack }) => {
             assert_eq!(k, key);
-            assert_eq!(stack, stone);
+            assert_eq!(stack, stone.clone());
         }
         other => panic!("item key stays Key, got {other:?}"),
     }
 
-    match recipe_hover_key(
-        hover_mid(&pages, &layout, wells.fluid_input_pos(0), top),
-        key,
-    ) {
+    match key_event(hover_mid(&pages, &layout, wells.fluid_input_pos(0), top)) {
         Some(BrowserEvent::KeyOverFluid {
             key: k,
             recipe: 0,
@@ -1085,14 +1091,11 @@ fn keys_over_fluid_wells_fire_key_over_fluid() {
             fluid,
         }) => {
             assert_eq!(k, key);
-            assert_eq!(fluid, water);
+            assert_eq!(fluid, shown_fluid.clone());
         }
         other => panic!("plain fluid input key, got {other:?}"),
     }
-    match recipe_hover_key(
-        hover_mid(&pages, &layout, wells.fluid_output_pos(0), top),
-        key,
-    ) {
+    match key_event(hover_mid(&pages, &layout, wells.fluid_output_pos(0), top)) {
         Some(BrowserEvent::KeyOverFluid {
             recipe: 0,
             slot: 6,
@@ -1103,10 +1106,7 @@ fn keys_over_fluid_wells_fire_key_over_fluid() {
         }
         other => panic!("plain fluid output key, got {other:?}"),
     }
-    match recipe_hover_key(
-        hover_mid(&pages, &layout, wells.extra_input_pos(0), top),
-        key,
-    ) {
+    match key_event(hover_mid(&pages, &layout, wells.extra_input_pos(0), top)) {
         Some(BrowserEvent::KeyOverFluid {
             recipe: 0,
             slot: 2,
@@ -1118,18 +1118,36 @@ fn keys_over_fluid_wells_fire_key_over_fluid() {
         other => panic!("fluid extra well key, got {other:?}"),
     }
     assert_eq!(
-        recipe_hover_key(
-            hover_mid(&pages, &layout, wells.extra_input_pos(1), top),
-            key
-        ),
+        key_event(hover_mid(&pages, &layout, wells.extra_input_pos(1), top)),
         None
     );
     assert_eq!(
-        recipe_hover_key(
-            hover_mid(&pages, &layout, wells.extra_input_pos(2), top),
-            key
-        ),
+        key_event(hover_mid(&pages, &layout, wells.extra_input_pos(2), top)),
         None
+    );
+
+    // An item pointed at wins outright: the fluid fallback is not consulted.
+    assert_eq!(
+        panel_key_event(key, Some(stone.clone()), || {
+            panic!("fluid fallback consulted")
+        }),
+        Some(BrowserEvent::Key {
+            key: key.to_owned(),
+            stack: stone,
+        })
+    );
+    // Outside the panel's area the fluid well is not looked for at all.
+    assert_eq!(
+        fluid_in_area((-1.0, 1.0), layout.area, || panic!("fluid consulted")),
+        None
+    );
+    assert_eq!(
+        fluid_in_area((1.0, 1.0), layout.area, || Some((
+            0,
+            5,
+            shown_fluid.clone()
+        ))),
+        Some((0, 5, shown_fluid))
     );
 }
 

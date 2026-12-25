@@ -1014,20 +1014,9 @@ impl Game<'_> {
         let Some(owner) = self.browser_sync() else {
             return;
         };
-        if let Some(stack) = self.mod_browser_pointed() {
-            let key = key.to_owned();
-            self.panel_event(&owner, BrowserEvent::Key { key, stack });
-        } else if let Some((recipe, slot, fluid)) = self.mod_browser_pointed_fluid() {
-            let key = key.to_owned();
-            self.panel_event(
-                &owner,
-                BrowserEvent::KeyOverFluid {
-                    key,
-                    recipe,
-                    slot,
-                    fluid,
-                },
-            );
+        let pointed = self.mod_browser_pointed();
+        if let Some(event) = panel_key_event(key, pointed, || self.mod_browser_pointed_fluid()) {
+            self.panel_event(&owner, event);
         }
     }
     /// The fluid well under the pointer on a recipe panel, for `KeyOverFluid`.
@@ -1038,11 +1027,41 @@ impl Game<'_> {
         let layout = self
             .browser_sync()
             .and_then(|_| self.browser_layout(&batch))?;
-        if !inside(cursor, layout.area) {
-            return None;
-        }
-        self.recipe_pointed_fluid(&layout)
+        fluid_in_area(cursor, layout.area, || self.recipe_pointed_fluid(&layout))
     }
+}
+
+/// The event a key over the panel fires: `Key` over the pointed item, else
+/// `KeyOverFluid` over the pointed fluid well. The fluid is only looked for
+/// when no item is pointed at, so an item never fires both.
+pub(super) fn panel_key_event(
+    key: &str,
+    pointed: Option<BrowserStack>,
+    fluid: impl FnOnce() -> Option<(u32, u32, mod_api::FluidStack)>,
+) -> Option<BrowserEvent> {
+    if let Some(stack) = pointed {
+        return Some(BrowserEvent::Key {
+            key: key.to_owned(),
+            stack,
+        });
+    }
+    let (recipe, slot, fluid) = fluid()?;
+    Some(BrowserEvent::KeyOverFluid {
+        key: key.to_owned(),
+        recipe,
+        slot,
+        fluid,
+    })
+}
+
+/// The fluid well under the pointer, only inside the panel's area: outside
+/// it a key belongs to the container screen, not the recipe.
+pub(super) fn fluid_in_area(
+    cursor: (f32, f32),
+    area: [f32; 4],
+    fluid: impl FnOnce() -> Option<(u32, u32, mod_api::FluidStack)>,
+) -> Option<(u32, u32, mod_api::FluidStack)> {
+    inside(cursor, area).then(fluid).flatten()
 }
 
 /// A mod's item as a stack: an item the game has, its components read as

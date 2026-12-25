@@ -759,40 +759,13 @@ fn recipe_hover_fluid(hover: &RecipeHover<'_>) -> Option<(u32, u32, mod_api::Flu
     }
 }
 
-/// A key over a hovered recipe well: `Key` on an item, `KeyOverFluid` on a
-/// fluid well, nothing on a sprite or empty extra well.
-#[cfg(test)]
-fn recipe_hover_key(hover: RecipeHover<'_>, key: &str) -> Option<BrowserEvent> {
+/// The item a hovered recipe slot or extra well shows, as the mod sent it
+/// and as a stack, for `PanelEvent::Key`.
+fn recipe_hover_stack(hover: &RecipeHover<'_>) -> Option<(BrowserStack, ItemStack)> {
     match hover {
-        RecipeHover::Slot { sent, .. } => Some(BrowserEvent::Key {
-            key: key.to_owned(),
-            stack: sent,
-        }),
-        RecipeHover::ExtraWell { well, recipe, slot } => {
-            if let Some((sent, _)) = well.pointed_stack() {
-                Some(BrowserEvent::Key {
-                    key: key.to_owned(),
-                    stack: sent,
-                })
-            } else {
-                well.pointed_fluid().map(|fluid| BrowserEvent::KeyOverFluid {
-                    key: key.to_owned(),
-                    recipe: recipe as u32,
-                    slot: slot as u32,
-                    fluid,
-                })
-            }
-        }
-        RecipeHover::FluidWell {
-            recipe,
-            slot,
-            fluid,
-        } => Some(BrowserEvent::KeyOverFluid {
-            key: key.to_owned(),
-            recipe: recipe as u32,
-            slot: slot as u32,
-            fluid,
-        }),
+        RecipeHover::Slot { sent, stack, .. } => Some((sent.clone(), stack.clone())),
+        RecipeHover::ExtraWell { well, .. } => well.pointed_stack(),
+        RecipeHover::FluidWell { .. } => None,
     }
 }
 
@@ -894,11 +867,7 @@ impl Game<'_> {
         layout: &Layout,
     ) -> Option<(BrowserStack, ItemStack)> {
         let pages = self.panel.recipes.as_ref()?;
-        match pages.hover_at(layout, self.cursor.input())? {
-            RecipeHover::Slot { sent, stack, .. } => Some((sent, stack)),
-            RecipeHover::ExtraWell { well, .. } => well.pointed_stack(),
-            RecipeHover::FluidWell { .. } => None,
-        }
+        recipe_hover_stack(&pages.hover_at(layout, self.cursor.input())?)
     }
     /// The fluid well under the pointer on the recipe panel (plain fluid well
     /// or `WellIcon::Fluid` extra well), for `PanelEvent::KeyOverFluid`.
@@ -1270,8 +1239,9 @@ impl Game<'_> {
         }
     }
 
-    /// A fluid's well, no clicks: its slot, the sprite or colour in it and
-    /// its amount under it.
+    /// A fluid's well: its slot, the sprite or colour in it and its amount
+    /// under it. The slot square takes clicks and keys, so it is a focus
+    /// target; the labelled widget stays the whole well, amount included.
     fn draw_fluid_well(&self, batch: &mut HudBatch, well: &Well, x: f32, y: f32) {
         let atlas = &self.gui.atlas;
         batch.sprite(atlas, "gui/sprites/container/slot", x, y);
@@ -1295,6 +1265,7 @@ impl Game<'_> {
             false,
             horizon_client::widgets::Kind::Button,
         );
+        horizon_client::widgets::target([x, y, SLOT, SLOT]);
     }
 
     /// A generic extra well: its slot, icon (item, fluid, or sprite/tint),
