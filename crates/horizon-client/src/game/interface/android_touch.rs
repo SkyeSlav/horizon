@@ -77,13 +77,23 @@ impl Game<'_> {
 
     /// A touch landed somewhere (menu or play): touch is in charge.
     pub(super) fn touch_seen(&mut self) {
+        // Reactivating after another device took over honors the yield's
+        // deferred clear now, before this finger registers: a finger that
+        // ended while touch was inactive had its release dropped, and
+        // flipping active back on would cancel the next poll's clear and
+        // leave its hold stuck. Clearing here drains that release, and
+        // the new finger, not yet registered, is untouched by it.
+        if self.touch_play.seen && !self.touch_play.active {
+            self.touch_clear();
+        }
         self.touch_play.seen = true;
         self.touch_play.active = true;
     }
 
     /// Another device acted: touch controls go away until the next touch.
-    /// Held fingers are released by the next poll's clear, which drains
-    /// their key releases.
+    /// Held fingers are released by the next poll's clear, or by the
+    /// reactivating touch if one lands first, draining their key releases
+    /// either way.
     pub(super) fn touch_yield(&mut self) {
         self.touch_play.active = false;
     }
