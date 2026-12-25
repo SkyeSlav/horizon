@@ -183,6 +183,8 @@ pub(crate) struct DataMaps {
     pub(super) mob_maps: std::sync::Arc<horizon_client::neoforge_mob_maps::NeoForgeMobMaps>,
     /// `neoforge:transformables`, bound to this world's blocks.
     pub(super) transformables: horizon_client::block_transform::Transformables,
+    /// `neoforge:block_transform_appenders`, bound to this world's transformers.
+    pub(super) block_transform_appenders: horizon_client::block_transform::BlockTransformAppenders,
 }
 
 /// `minecraft:` for an id written without a namespace.
@@ -748,6 +750,10 @@ impl Game<'_> {
     pub(in crate::game) fn install_remote_data_maps(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut data_maps = DataMaps::from_synced(SyncedDataMaps::decode(bytes)?);
         data_maps.bind_synced_transformables(
+            self.pack.assets.registry,
+            self.remote.as_ref().and_then(|r| r.definitions.as_deref()),
+        );
+        data_maps.bind_synced_block_transform_appenders(
             self.pack.assets.registry,
             self.remote.as_ref().and_then(|r| r.definitions.as_deref()),
         );
