@@ -115,7 +115,7 @@ protocol! {
 /// takes the number after the last published SDK's:
 ///
 /// 1. `11cd4438` (2026-12-06), 2. `7ec3f5b4` (2026-12-13), 3. `c666da0c` (2026-12-19),
-/// 4. `fe2aeab5` (2026-12-23), 5. the last published SDK, 6. the next one
+/// 4. `fe2aeab5` (2026-12-23), 5. `0342a42b` (2026-12-25), 6. the next one
 ///
 /// No mod says which one it was built with: the game finds the revision whose call hashes are the
 /// mod's own (`horizon-mod-wasm`'s `calls`), so a wrong mark refuses a mod instead of misreading it.
