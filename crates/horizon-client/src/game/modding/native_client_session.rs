@@ -544,12 +544,13 @@ impl Game<'_> {
         known: &mut std::collections::HashMap<usize, bool>,
     ) -> bool {
         let mut path = Vec::new();
+        let mut on_path = std::collections::HashSet::new();
         let mut current = index;
         let reaches = loop {
             if let Some(known) = known.get(&current) {
                 break *known;
             }
-            if path.contains(&current) {
+            if !on_path.insert(current) {
                 break false;
             }
             path.push(current);
@@ -597,12 +598,13 @@ impl Game<'_> {
         self.native_session()?;
         let tree = &self.adv.tree;
         let mut ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut known = std::collections::HashMap::new();
         for advancement in &tree.list {
             let Ok(id) = mod_api::Identifier::parse(&advancement.id) else {
                 continue;
             };
-            if ids.contains(&id) {
+            if seen.contains(&id) {
                 continue;
             }
             // List an id only when the single-id read resolves that same
@@ -613,6 +615,7 @@ impl Game<'_> {
                 continue;
             };
             if Self::advancement_chain_reaches_root(tree, index, &mut known) {
+                seen.insert(id.clone());
                 ids.push(id);
             }
         }
