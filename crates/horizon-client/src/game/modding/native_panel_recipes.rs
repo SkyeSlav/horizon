@@ -1329,6 +1329,7 @@ impl Game<'_> {
             return None;
         };
         let first_recipe = cached.slices[to].start as u32;
+        drop(cached);
         pages.page = to;
         Some(BrowserEvent::Page(first_recipe))
     }

@@ -823,41 +823,19 @@ fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
     assert_eq!(page.recipes.len(), 300);
     let items = horizon_client::items::Items::empty();
     let mut pages = Pages::new(&items, &page, None, |id| id.to_owned(), approx_width);
-    // Short enough that 300 small recipes cannot sit on one page.
+    // The layout leaves 48 pixels under the title, and each dummy recipe
+    // is 24 tall (an 18-pixel slot plus the 6-pixel gap), so exactly two
+    // sit on a page: page 129 is the first starting past the old 256 cap,
+    // at recipe 258.
     let layout = test_layout(4, 90.0);
-    let starts: Vec<usize> = {
-        let cached = pages.cached(&layout);
-        cached.slices.iter().map(|slice| slice.start).collect()
-    };
-    assert!(starts.len() > 1, "300 recipes must page on a short panel");
-    assert_eq!(starts[0], 0);
-    let later = starts
-        .iter()
-        .copied()
-        .position(|start| start > 256)
-        .expect("a later page starts past the old 256 cap");
-    // Every dummy recipe is the same height, so each full page holds the
-    // same count and a page's first index is that count times its number:
-    // the expected payload without reading it back from the slices.
-    let per_page = starts[1] - starts[0];
-    let expected = (later * per_page) as u32;
-    assert_eq!(expected as usize, starts[later]);
     // Pressing the forward arrow onto that page emits PanelEvent::Page
     // with its first recipe index, not the page number.
-    pages.page = later - 1;
+    pages.page = 128;
     let forward = layout.arrows()[1];
     let event = Game::page_press(&mut pages, &layout, (forward.0 + 1.0, forward.1 + 1.0))
         .expect("the forward arrow turns the page");
-    assert_eq!(pages.page, later);
-    assert_eq!(event, BrowserEvent::Page(expected));
-    assert!(
-        expected > 256,
-        "PanelEvent::Page reports the first shown recipe, past the old cap"
-    );
-    assert_ne!(
-        expected as usize, later,
-        "the payload is a recipe index, not the page number"
-    );
+    assert_eq!(pages.page, 129);
+    assert_eq!(event, BrowserEvent::Page(258));
     let cached = pages.cached(&layout);
     assert_eq!(
         cached.slices.last().map(|slice| slice.end),
