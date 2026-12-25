@@ -5,7 +5,7 @@ use horizon_client::lan::hub::chat::ChatMessage;
 use horizon_client::lan::{Joined, NetConfig, Out, PlayerSender, guest::Guest};
 use horizon_client::text::Text;
 use horizon_protocol::packets::{configuration::ClientInformation, play};
-use mod_api::{ChatRecipientEvent, Flow, Hooks, ServerHost};
+use mod_api::{ChatRecipientEvent, Flow, Hooks, ServerHost, WhisperRecipientEvent};
 use std::sync::{Arc, Mutex, atomic::AtomicI32, mpsc};
 
 type Asked = Arc<Mutex<Vec<(u128, String, String, u128)>>>;
@@ -444,6 +444,406 @@ fn captured_say_hidden_from_the_acting_guest_is_not_replayed_to_them() {
             game.lan_acting = None;
             game.lan_acting_uuid = None;
             game.command_source = outer;
+        });
+    });
+}
+
+/// Hides whispers from sender 12 to recipient 13, and records what it is asked.
+struct WhisperIgnorer(Asked);
+
+#[mod_api::__subscriptions]
+impl Hooks for WhisperIgnorer {
+    fn whisper_recipient(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut WhisperRecipientEvent<'_>,
+    ) -> Flow {
+        self.0.lock().unwrap().push((
+            event.sender,
+            event.sender_name.to_owned(),
+            event.message.to_owned(),
+            event.recipient,
+        ));
+        if event.sender == 12 && event.recipient == 13 {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+/// Hides a player's whisper to themselves.
+struct HideSelfWhisper(Asked);
+
+#[mod_api::__subscriptions]
+impl Hooks for HideSelfWhisper {
+    fn whisper_recipient(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut WhisperRecipientEvent<'_>,
+    ) -> Flow {
+        self.0.lock().unwrap().push((
+            event.sender,
+            event.sender_name.to_owned(),
+            event.message.to_owned(),
+            event.recipient,
+        ));
+        if event.sender == event.recipient {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+/// Answers continue for every whisper, recording the ask.
+struct WhisperContinue(Asked);
+
+#[mod_api::__subscriptions]
+impl Hooks for WhisperContinue {
+    fn whisper_recipient(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut WhisperRecipientEvent<'_>,
+    ) -> Flow {
+        self.0.lock().unwrap().push((
+            event.sender,
+            event.sender_name.to_owned(),
+            event.message.to_owned(),
+            event.recipient,
+        ));
+        Flow::Continue
+    }
+}
+
+fn join_guest(game: &mut super::Game<'_>, conn: u32) -> mpsc::Receiver<Out> {
+    let (tx, rx) = mpsc::channel();
+    let mut guest = Guest::new(
+        Joined {
+            conn,
+            uuid: u128::from(conn),
+            name: format!("guest{conn}"),
+            properties: Vec::new(),
+            info: ClientInformation::new(8),
+            brand: String::new(),
+            sender: PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(AtomicI32::new(0)),
+            address: "127.0.0.1:1".parse().unwrap(),
+            expected: false,
+        },
+        conn as i32,
+        [0.5, 64.0, 0.5],
+        2,
+    );
+    guest.placed = true;
+    guest.permission = 4;
+    game.lan.as_mut().unwrap().hub.guests.push(guest);
+    rx
+}
+
+fn whisper(game: &mut super::Game<'_>, from: u32, command: &str) {
+    assert!(game.guest_message_command(from, command, None));
+    game.run_guest_commands();
+}
+
+/// A whisper from the ignored sender is withheld from that recipient; another sender still
+/// reaches them. The ignored sender's outgoing line is still sent.
+#[test]
+#[ignore = "daily"]
+fn an_ignored_whisper_is_withheld_and_another_sender_is_delivered() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-ignorer",
+        Box::new(WhisperIgnorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, recipient) = two_guests(game);
+            let other_sender = join_guest(game, 14);
+            lines(&sender);
+            lines(&recipient);
+            lines(&other_sender);
+            whisper(game, 12, "msg guest13 a secret");
+            assert_eq!(
+                lines(&sender),
+                1,
+                "the sender's outgoing line is still sent"
+            );
+            assert_eq!(
+                lines(&recipient),
+                0,
+                "the ignored sender's incoming line is withheld"
+            );
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [(12, "guest12".to_owned(), "a secret".to_owned(), 13)],
+                "asked once for the target"
+            );
+            whisper(game, 14, "msg guest13 hello");
+            assert_eq!(lines(&other_sender), 1, "the other sender's outgoing line");
+            assert_eq!(
+                lines(&recipient),
+                1,
+                "a whisper from another sender is delivered"
+            );
+        });
+    });
+}
+
+/// A multi-target whisper hides only the asked target; the others still get the incoming line
+/// and the sender still gets one outgoing line per target.
+#[test]
+#[ignore = "daily"]
+fn a_multi_target_whisper_hides_only_the_asked_target() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-ignorer",
+        Box::new(WhisperIgnorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, hidden) = two_guests(game);
+            let other = join_guest(game, 14);
+            lines(&sender);
+            lines(&hidden);
+            lines(&other);
+            whisper(game, 12, "msg @a hello");
+            let asked = std::mem::take(&mut *asked.lock().unwrap());
+            assert!(
+                asked.iter().any(|(_, _, _, to)| *to == 13)
+                    && asked.iter().any(|(_, _, _, to)| *to == 14),
+                "each target is asked independently: {asked:?}"
+            );
+            assert_eq!(
+                lines(&hidden),
+                0,
+                "the asked target is not sent the incoming line"
+            );
+            assert!(
+                lines(&other) >= 1,
+                "the other target still gets the incoming line"
+            );
+            assert!(
+                lines(&sender) >= 2,
+                "the sender still gets one outgoing line per target"
+            );
+        });
+    });
+}
+
+/// A console whisper is delivered without the hook being asked, even for a recipient the
+/// listener would hide player whispers from.
+#[test]
+#[ignore = "daily"]
+fn a_console_whisper_is_delivered_without_asking() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-ignorer",
+        Box::new(WhisperIgnorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (_sender, recipient) = two_guests(game);
+            lines(&recipient);
+            game.build_registries();
+            let outer = game.command_source.replace(game.server_source());
+            assert!(game.as_console(|g| g.run_command("msg guest13 from console")));
+            assert_eq!(
+                lines(&recipient),
+                1,
+                "a console whisper is delivered even to a recipient the listener would hide"
+            );
+            assert!(
+                asked.lock().unwrap().is_empty(),
+                "console whispers are not asked"
+            );
+            game.command_source = outer;
+        });
+    });
+}
+
+/// A hidden self-whisper sends the outgoing line and no incoming copy, including through
+/// captured command output.
+#[test]
+#[ignore = "daily"]
+fn a_hidden_self_whisper_keeps_the_outgoing_line_only() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "hide-self",
+        Box::new(HideSelfWhisper(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, _other) = two_guests(game);
+            lines(&sender);
+            whisper(game, 12, "msg guest12 hello");
+            assert_eq!(
+                lines(&sender),
+                1,
+                "the outgoing line stays and the incoming copy is withheld"
+            );
+            assert_eq!(
+                std::mem::take(&mut *asked.lock().unwrap()),
+                [(12, "guest12".to_owned(), "hello".to_owned(), 12)],
+                "the sender is asked as a target"
+            );
+            game.cmds.record_own_chat = true;
+            game.chat_capture = Some(Vec::new());
+            game.lan_acting = Some(12);
+            game.lan_acting_uuid = Some(12);
+            game.guest_command(12, "msg guest12 captured", None);
+            game.run_guest_commands();
+            let captured = game.chat_capture.take().unwrap();
+            let plains: Vec<String> = captured.iter().map(|line| line.plain()).collect();
+            assert!(
+                plains.iter().any(|line| line.contains("captured")),
+                "the outgoing captured copy stays: {plains:?}"
+            );
+            assert_eq!(
+                plains.len(),
+                1,
+                "the hidden incoming captured copy is withheld: {plains:?}"
+            );
+            game.lan_acting = None;
+            game.lan_acting_uuid = None;
+        });
+    });
+}
+
+/// `player_hide_messages` with Whisper still withholds when the hook answers continue, and
+/// the hook still withholds when no kind list is set.
+#[test]
+#[ignore = "daily"]
+fn hide_messages_and_whisper_recipient_each_withhold() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-continue",
+        Box::new(WhisperContinue(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, recipient) = two_guests(game);
+            lines(&sender);
+            lines(&recipient);
+            let player = game.player(13).expect("guest 13 is online");
+            assert!(game.player_hide_messages(player, &[mod_api::PlayerMessageKind::Whisper]));
+            whisper(game, 12, "msg guest13 hello");
+            assert_eq!(
+                lines(&sender),
+                1,
+                "the sender's outgoing line is still sent"
+            );
+            assert_eq!(
+                lines(&recipient),
+                0,
+                "player_hide_messages still withholds when the hook continues"
+            );
+            assert_eq!(asked.lock().unwrap().len(), 1, "the hook is still asked");
+        });
+    });
+
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-ignorer",
+        Box::new(WhisperIgnorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, recipient) = two_guests(game);
+            lines(&sender);
+            lines(&recipient);
+            whisper(game, 12, "msg guest13 hello");
+            assert_eq!(lines(&sender), 1);
+            assert_eq!(
+                lines(&recipient),
+                0,
+                "the hook withholds with no kind list set"
+            );
+        });
+    });
+}
+
+/// With no listener, whisper delivery is unchanged and nothing is asked.
+#[test]
+#[ignore = "daily"]
+fn with_no_whisper_listener_delivery_is_unchanged() {
+    with_game(|game| {
+        let (sender, recipient) = two_guests(game);
+        lines(&sender);
+        lines(&recipient);
+        whisper(game, 12, "msg guest13 hello");
+        assert_eq!(lines(&sender), 1, "the sender's outgoing line");
+        assert_eq!(lines(&recipient), 1, "the incoming line is delivered");
+    });
+}
+
+/// A hidden region roster target is sent no incoming line while the sender's outgoing line
+/// is still sent.
+#[test]
+#[ignore = "daily"]
+fn a_hidden_roster_whisper_sends_no_incoming_line() {
+    let asked = Asked::default();
+    let mods = vec![mod_api::ModEntry::new(
+        "whisper-ignorer",
+        Box::new(WhisperIgnorer(asked.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let (sender, _recipient) = two_guests(game);
+            lines(&sender);
+            let (tx, remote) = mpsc::channel();
+            let entry = horizon_client::lan::RosterEntry {
+                conn: 99,
+                uuid: 13,
+                name: "guest13".into(),
+                entity_id: 99,
+                sender: PlayerSender::new(tx, Arc::default()),
+                info: play::PlayerInfo {
+                    uuid: 13,
+                    name: Some("guest13".into()),
+                    ..Default::default()
+                },
+                latency: Arc::new(AtomicI32::new(0)),
+                permission: 0,
+                chat_visibility: 0,
+                scoreboard: None,
+                place: None,
+            };
+            let hidden = game.whisper_hidden_from(12, "guest12", "hello", &[13]);
+            assert_eq!(hidden, [13], "the roster target is asked and hidden");
+            let i = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guests
+                .iter()
+                .position(|g| g.uuid == 12)
+                .unwrap();
+            game.lan.as_ref().unwrap().hub.whisper_roster(
+                i,
+                &[entry],
+                &Text::literal("hello"),
+                false,
+                &hidden,
+            );
+            assert_eq!(
+                lines(&sender),
+                1,
+                "the sender's outgoing line is still sent"
+            );
+            assert_eq!(
+                lines(&remote),
+                0,
+                "the hidden roster target is sent no incoming line"
+            );
         });
     });
 }

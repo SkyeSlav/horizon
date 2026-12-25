@@ -124,13 +124,38 @@ impl Game<'_> {
                 .lan
                 .as_ref()
                 .is_some_and(|host| host.hub.hides_whisper(sender));
+            let (sender_uuid, sender_name, target_uuids) = self
+                .lan
+                .as_ref()
+                .map(|host| {
+                    let guest = &host.hub.guests[sender];
+                    let uuids: Vec<u128> =
+                        if mod_api::__private::listened(mod_api::HookId::WhisperRecipient) {
+                            guests
+                                .iter()
+                                .filter_map(|&t| host.hub.guests.get(t).map(|g| g.uuid))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    (guest.uuid, guest.name.clone(), uuids)
+                })
+                .unwrap_or((0, String::new(), Vec::new()));
+            let hidden = self.whisper_hidden_from(
+                sender_uuid,
+                &sender_name,
+                &message.plain(),
+                &target_uuids,
+            );
+            let sender_hidden = hidden.contains(&sender_uuid);
             if let Some(host) = self.lan.as_mut() {
                 let plain = Text::literal(message.plain());
                 if let Some(conn) = conn.filter(|_| capture) {
                     host.hub
-                        .whisper_captured(sender, &guests, None, &plain, false, conn);
+                        .whisper_captured(sender, &guests, None, &plain, false, conn, &hidden);
                 } else {
-                    host.hub.whisper(sender, &guests, None, &plain, false);
+                    host.hub
+                        .whisper(sender, &guests, None, &plain, false, &hidden);
                 }
             }
             if capture {
@@ -159,7 +184,7 @@ impl Game<'_> {
                             .italic()
                         });
                     lines.push(line);
-                    if index == sender && !hides_self {
+                    if index == sender && !hides_self && !sender_hidden {
                         let line = self
                             .lan
                             .as_ref()
@@ -193,6 +218,27 @@ impl Game<'_> {
         if !self.source_entity().is_some_and(Target::is_player) {
             return Ok(self.whisper_from_source(&targets, &name, &message));
         }
+        let sender_uuid = self.source_chat_sender();
+        let sender_name = name.plain();
+        let target_uuids: Vec<u128> =
+            if mod_api::__private::listened(mod_api::HookId::WhisperRecipient) {
+                targets
+                    .iter()
+                    .filter_map(|&t| match t {
+                        Target::Guest(conn) => self
+                            .lan
+                            .as_ref()
+                            .and_then(|host| host.hub.guests.iter().find(|g| g.conn == conn))
+                            .map(|g| g.uuid),
+                        Target::Player => Some(self.acting_chat_sender()),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let hidden =
+            self.whisper_hidden_from(sender_uuid, &sender_name, &message.plain(), &target_uuids);
         for t in &targets {
             let target = self.target_name(*t);
             self.system_message(
@@ -218,17 +264,23 @@ impl Game<'_> {
                 _ => None,
             };
             let Some(conn) = conn else {
+                if hidden.contains(&self.acting_chat_sender()) {
+                    continue;
+                }
                 self.player_message(incoming);
                 continue;
             };
             if let Some(host) = &self.lan {
                 use horizon_client::lan::data::component_nbt;
                 if let Some(k) = host.hub.guests.iter().position(|g| g.conn == conn) {
-                    // A guest who hid whispers (`player_hide_messages`) is not sent the host player's either.
+                    // A guest who hid whispers (`player_hide_messages`), or whom
+                    // `whisper_recipient` kept this sender's line from, is not sent
+                    // the host player's either.
                     if host.hub.lan.shared.hides_line(
                         host.hub.guests[k].uuid,
                         horizon_client::lan::SystemLine::Whisper,
-                    ) {
+                    ) || hidden.contains(&host.hub.guests[k].uuid)
+                    {
                         continue;
                     }
                     host.hub.send_source_chat(

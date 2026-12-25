@@ -368,7 +368,19 @@ impl Game<'_> {
                     let shown = resolved.plain();
                     g.chat_hidden_from(sender, &name, &shown)
                 } else {
-                    Vec::new()
+                    let (sender, name) = (host.hub.guests[i].uuid, host.hub.guests[i].name.clone());
+                    let shown = resolved.plain();
+                    let targets_uuids: Vec<u128> =
+                        if mod_api::__private::listened(mod_api::HookId::WhisperRecipient) {
+                            targets
+                                .iter()
+                                .filter_map(|&t| host.hub.guests.get(t).map(|guest| guest.uuid))
+                                .chain(remote.iter().map(|entry| entry.uuid))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    g.whisper_hidden_from(sender, &name, &shown, &targets_uuids)
                 };
                 let Some(host) = g.lan.as_mut() else {
                     return events;
@@ -384,8 +396,10 @@ impl Game<'_> {
                         &mut events,
                     ),
                     None => {
-                        host.hub.whisper(i, &targets, message, &resolved, parts);
-                        host.hub.whisper_roster(i, &remote, &resolved, parts);
+                        host.hub
+                            .whisper(i, &targets, message, &resolved, parts, &hidden);
+                        host.hub
+                            .whisper_roster(i, &remote, &resolved, parts, &hidden);
                     }
                 }
                 events
