@@ -403,7 +403,7 @@ impl Slots {
             let ask = left.min(u32::MAX as u64) as u32;
             let went = self.inner.insert(host, tx, 0, resource, ask);
             if self.inner.checked(went, ask, &0usize).is_none() {
-                return amount - left + went as u64;
+                return (amount - left).saturating_add(went as u64);
             }
             if went == 0 {
                 break;
@@ -475,13 +475,13 @@ impl ItemStorage for Slots {
             self.holds(host, index, resource)
         });
         if excess > 0 {
-            return amount + excess;
+            return amount.saturating_add(excess);
         }
         let excess = self.fill(host, tx, resource, &mut left, |host, index| {
             self.inner.resource(host, index).is_none()
         });
         if excess > 0 {
-            return amount + excess;
+            return amount.saturating_add(excess);
         }
         amount - left
     }
@@ -507,7 +507,7 @@ impl ItemStorage for Slots {
                 let ask = left.min(u32::MAX as u64) as u32;
                 let came = self.inner.extract(host, tx, index, resource, ask);
                 if self.inner.checked(came, ask, &index).is_none() {
-                    return amount + (came - ask) as u64;
+                    return amount.saturating_add((came - ask) as u64);
                 }
                 left -= came as u64;
             }
