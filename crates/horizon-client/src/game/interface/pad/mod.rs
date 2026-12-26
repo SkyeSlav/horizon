@@ -828,7 +828,9 @@ impl Game<'_> {
                 Ok(())
             }
             Route::Sneak
-                if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
+                if source == Source::Pad
+                    && self.settings.controller.toggle_sneak
+                    && !self.settings.toggle_crouch =>
             {
                 // A stick click flips sneaking instead of holding it, as
                 // vanilla's toggle crouch does: a screen opening releases it
