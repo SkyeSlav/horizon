@@ -19,7 +19,7 @@ use mod_api::{
     DynamicTextureBudget, DynamicTextureError, DynamicTextureFilter, DynamicTextureSampler,
     Identifier,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// Default maximum texture dimension before a GPU device reports its `max_texture_dimension_2d`.
@@ -794,6 +794,8 @@ impl DynamicTextures {
     }
 
     /// Releases every dynamic texture owned by `owner` (for example when a mod is unloaded).
+    /// The shared command queue is filtered once for the whole retirement, so disabling a mod
+    /// never rescans other mods' queued commands per retired handle.
     pub fn release_owner(&mut self, owner: &str) {
         let mut released = Vec::new();
         self.entries.retain(|_, entry| {
@@ -804,11 +806,31 @@ impl DynamicTextures {
                 true
             }
         });
+        if released.is_empty() {
+            return;
+        }
+        let released_set: HashSet<u32> = released.iter().copied().collect();
+        let mut pending_creates = HashSet::new();
+        let mut dropped = 0u64;
+        self.pending.retain(|command| {
+            let handle = command_handle(command);
+            if !released_set.contains(&handle) {
+                return true;
+            }
+            match pending_pixels(command) {
+                Some(pixels) => {
+                    if matches!(command, DynamicTextureCommand::Create { .. }) {
+                        pending_creates.insert(handle);
+                    }
+                    dropped += pixels.len() as u64;
+                    false
+                }
+                None => true,
+            }
+        });
+        self.sub_queued(owner, dropped);
         for handle in released {
-            let had_create = self.had_pending_create(handle);
-            let dropped = self.drop_queued_pixels(handle);
-            self.sub_queued(owner, dropped);
-            if !had_create {
+            if !pending_creates.contains(&handle) {
                 self.pending.push(DynamicTextureCommand::Release { handle });
             }
         }
