@@ -316,32 +316,20 @@ pub fn resolve_entity_types<'a>(ids: impl IntoIterator<Item = &'a str>) -> Resul
     })
 }
 
-/// Complete the built-in menu registry in `ids`' registration order.
+/// Complete the built-in menu registry in `ids`' registration order. A later list the
+/// table already covers keeps the table; one with new ids extends it and sets the order.
 pub fn resolve_menus<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
     let mut table = resolved_menus()
         .write()
         .unwrap_or_else(|error| error.into_inner());
-    match table.as_ref() {
-        None => {
-            *table = Some(ordered_candidate(Names::default(), ids, "menu")?);
-            Ok(())
-        }
-        Some(published) => {
-            // Menus are a built-in registry: a second list the first table
-            // already covers keeps the first table and its order, and a list
-            // holding new ids is refused naming each one.
-            let candidate = ordered_candidate(published.clone(), ids, "menu")?;
-            let missing = uncovered_ids(published, &candidate);
-            if missing.is_empty() {
-                Ok(())
-            } else {
-                Err(missing
-                    .into_iter()
-                    .map(|id| already_resolved("menu", id))
-                    .collect())
-            }
-        }
+    let candidate = ordered_candidate(table.clone().unwrap_or_default(), ids, "menu")?;
+    if table
+        .as_ref()
+        .is_none_or(|published| !uncovered_ids(published, &candidate).is_empty())
+    {
+        *table = Some(candidate);
     }
+    Ok(())
 }
 
 /// Complete the data-loaded enchantment registry in `ids`' registry order.
@@ -1285,22 +1273,28 @@ mod tests {
     }
 
     #[test]
-    fn menu_registry_second_resolution_keeps_first_and_names_new_ids() {
+    fn menu_registry_second_resolution_keeps_or_extends_the_first() {
         fresh_parts(|| {
             resolve_menus(["fixture:alpha", "fixture:beta"]).unwrap();
+            let keys = menu_keys();
             assert_eq!(menu_ids(), ["fixture:alpha", "fixture:beta"]);
             resolve_menus(["fixture:beta", "fixture:alpha"]).unwrap();
-            assert_eq!(menu_ids(), ["fixture:alpha", "fixture:beta"]);
+            assert_eq!(menu_keys(), keys);
             // A shorter second list keeps every key.
             resolve_menus(["fixture:alpha"]).unwrap();
-            assert_eq!(menu_ids(), ["fixture:alpha", "fixture:beta"]);
-            let errors =
-                resolve_menus(["fixture:alpha", "fixture:beta", "fixture:gamma"]).unwrap_err();
+            assert_eq!(menu_keys(), keys);
+            // An invalid id refuses the whole list.
+            resolve_menus(["fixture:gamma", "Not Valid!"]).unwrap_err();
+            assert_eq!(menu_keys(), keys);
+            let gamma = crate::Identifier::parse("fixture:gamma").unwrap();
+            assert!(menu_slot(&gamma).is_none());
+            // New ids extend the table; the first keys stay.
+            resolve_menus(["fixture:alpha", "fixture:beta", "fixture:gamma"]).unwrap();
+            assert_eq!(menu_keys()[..2], keys);
             assert_eq!(
-                errors,
-                ["menu registry already resolved without fixture:gamma"]
+                menu_ids(),
+                ["fixture:alpha", "fixture:beta", "fixture:gamma"]
             );
-            assert_eq!(menu_ids(), ["fixture:alpha", "fixture:beta"]);
         });
     }
 
