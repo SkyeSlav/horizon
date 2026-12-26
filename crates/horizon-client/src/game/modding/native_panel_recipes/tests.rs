@@ -1813,8 +1813,8 @@ fn cleared_icons_still_reserve_a_stack_entry() {
 fn filtered_cycles_release_their_backing_store() {
     init_recipe_panel();
     let over = stack_with_components(STACK_COMPONENT_BYTES + 1);
-    let mut cycle = vec![over; 200];
-    cycle.push(dummy_stack());
+    let mut cycle = vec![dummy_stack()];
+    cycle.extend(vec![over; 200]);
     let mut recipe = dummy_view(0);
     recipe.slots = vec![cycle];
     let page = RecipePage::new("T", Vec::new(), 0, vec![recipe]).unwrap();
