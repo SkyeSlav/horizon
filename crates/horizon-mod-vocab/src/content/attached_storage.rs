@@ -341,8 +341,12 @@ pub const ITEM_STACKS: AttachmentCodec<StackList<ItemResource>> = AttachmentCode
             };
             let item = item_key_by_identifier(&Identifier::parse(&id.to_string_lossy()).ok()?)?;
             let mut stack = ItemStack::new(item, 1)?;
-            if let Some(Tag::Compound(patch)) = entry.get(&"components".into()) {
-                stack.set_components(patch.clone()).ok()?;
+            match entry.get(&"components".into()) {
+                None => {}
+                Some(Tag::Compound(patch)) => {
+                    stack.set_components(patch.clone()).ok()?;
+                }
+                Some(_) => return None,
             }
             Some(Some((ItemResource::of(&stack), count)))
         })
@@ -386,8 +390,9 @@ pub const FLUID_STACKS: AttachmentCodec<StackList<FluidResource>> = AttachmentCo
                 return None;
             };
             let components = match entry.get(&"components".into()) {
+                None => None,
                 Some(Tag::Compound(patch)) => Some(Box::new(Components::from(patch.clone()))),
-                _ => None,
+                Some(_) => return None,
             };
             let stack = FluidStack {
                 fluid: FluidIdentity::Resolved(fluid_key(&id.to_string_lossy())?),
@@ -439,8 +444,10 @@ fn decode_stacks<R: Clone>(
     entry: impl Fn(&Compound) -> Option<Option<(R, u32)>>,
 ) -> Result<StackList<R>, AttachmentError> {
     let mut list = StackList::new();
-    let Some(Tag::List(stacks)) = saved.get(&JavaString::from("stacks")) else {
-        return Ok(list);
+    let stacks = match saved.get(&JavaString::from("stacks")) {
+        None => return Ok(list),
+        Some(Tag::List(stacks)) => stacks,
+        Some(_) => return Err(AttachmentError::Decode),
     };
     for stack in stacks {
         let Tag::Compound(stack) = stack else {

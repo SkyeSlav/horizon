@@ -474,3 +474,67 @@ fn zero_entries_decode_as_empty_and_others_load() {
         assert_eq!(slots.amount(&mut host, 1), 3, "the other slot is unchanged");
     });
 }
+
+/// Wrong tag types for `stacks` and `components` fail the decode and leave the saved value
+/// untouched; an absent field still decodes.
+#[test]
+fn wrong_tag_types_fail_the_decode_and_absent_fields_stay_fine() {
+    in_world(|| {
+        resolve(&["minecraft:dirt"], &["minecraft:water"]);
+        let dirt = item("minecraft:dirt");
+        // Items: a `stacks` field that is not a List.
+        let mut wrong_stacks = Compound::new();
+        wrong_stacks.insert("stacks".into(), Tag::String("lots".into()));
+        let mut host = FakeHost::new();
+        seed_saved(&mut host, "items", wrong_stacks);
+        let before = host.attachments.to_nbt();
+        let slots = AttachedItems::new(&ITEMS, CHUNK, 9, 64, |_| true).unwrap();
+        let went = host.transaction(|host, tx| Ok::<_, ()>(slots.insert(host, tx, 0, &dirt, 3)));
+        assert_eq!(went, Ok(0), "a wrong-type stacks field refuses the write");
+        assert_eq!(
+            host.attachments.to_nbt(),
+            before,
+            "the saved value stayed untouched"
+        );
+        // Items: one valid entry whose `components` field is not a Compound.
+        let mut entry = Compound::new();
+        entry.insert("Slot".into(), Tag::Int(0));
+        entry.insert("id".into(), Tag::String("minecraft:dirt".into()));
+        entry.insert("count".into(), Tag::Int(3));
+        entry.insert("components".into(), Tag::String("bad".into()));
+        let mut wrong_components = Compound::new();
+        wrong_components.insert(
+            JavaString::from("stacks"),
+            Tag::List(vec![Tag::Compound(entry)]),
+        );
+        let mut host = FakeHost::new();
+        seed_saved(&mut host, "items", wrong_components);
+        let before = host.attachments.to_nbt();
+        let slots = AttachedItems::new(&ITEMS, CHUNK, 9, 64, |_| true).unwrap();
+        let went = host.transaction(|host, tx| Ok::<_, ()>(slots.insert(host, tx, 0, &dirt, 3)));
+        assert_eq!(went, Ok(0), "wrong-type components refuse the write");
+        assert_eq!(
+            host.attachments.to_nbt(),
+            before,
+            "the saved value stayed untouched"
+        );
+        // Fluids: a water entry with a wrong-type `components` field fails the decode.
+        let mut entry = Compound::new();
+        entry.insert("Slot".into(), Tag::Int(0));
+        entry.insert("id".into(), Tag::String("minecraft:water".into()));
+        entry.insert("amount".into(), Tag::Int(250));
+        entry.insert("components".into(), Tag::String("bad".into()));
+        let mut saved = Compound::new();
+        saved.insert(
+            JavaString::from("stacks"),
+            Tag::List(vec![Tag::Compound(entry)]),
+        );
+        let codec = FLUIDS.codec.as_ref().unwrap();
+        assert_eq!((codec.decode)(&saved), Err(AttachmentError::Decode));
+        // An empty compound still decodes to an empty list.
+        let codec = ITEMS.codec.as_ref().unwrap();
+        let empty = Compound::new();
+        let decoded = (codec.decode)(&empty).unwrap();
+        assert!(decoded.is_empty());
+    });
+}
