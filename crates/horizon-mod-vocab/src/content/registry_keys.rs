@@ -102,12 +102,39 @@ fn publish_once<E>(
 pub fn resolve_items<'a>(
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), Vec<crate::parts::ItemKeyError>> {
-    let names = crate::parts::requested_keys()
-        .items
-        .complete(ids, |mod_id, id| crate::parts::ItemKeyError {
+    let ids: Vec<&str> = ids.into_iter().collect();
+    let names = match crate::parts::requested_keys().items.complete(
+        ids.iter().copied(),
+        |mod_id, id| crate::parts::ItemKeyError {
             mod_id,
             id: id.to_owned(),
-        })?;
+        },
+    ) {
+        Ok(names) => names,
+        Err(errors) => {
+            // A repeat resolution checks the supplied ids against the
+            // published table: a shorter covered list is accepted even when
+            // it omits a mod-requested item, and a supplied id the first
+            // table does not cover is named instead of the omitted request.
+            let Some(published) = resolved_items().get() else {
+                return Err(errors);
+            };
+            let missing: Vec<crate::parts::ItemKeyError> = ids
+                .iter()
+                .copied()
+                .filter(|id| !published.slots.contains_key(*id))
+                .map(|id| crate::parts::ItemKeyError {
+                    mod_id: "horizon",
+                    id: id.to_owned(),
+                })
+                .collect();
+            return if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(missing)
+            };
+        }
+    };
     publish_once(resolved_items(), names, |id| crate::parts::ItemKeyError {
         mod_id: "horizon",
         id: id.to_owned(),
@@ -1070,6 +1097,28 @@ mod tests {
     }
 
     #[test]
+    fn item_registry_shorter_second_resolution_keeps_requested_item_key() {
+        crate::testing::with_parts_scope(|| {
+            let mut requests = horizon_mod_runtime::registry_keys::Requests::default();
+            requests.items.request("fixture", "fixture:beta").unwrap();
+            crate::parts::install_input(
+                crate::__private::parts_installation::InstalledInput {
+                    registry_keys: requests,
+                    ..Default::default()
+                },
+            );
+            resolve_items(["fixture:alpha", "fixture:beta"]).unwrap();
+            let alpha = item_key("fixture:alpha").unwrap();
+            let beta = item_key("fixture:beta").unwrap();
+            // The shorter covered list omits the mod-requested item and is
+            // still accepted, keeping its original key.
+            resolve_items(["fixture:alpha"]).unwrap();
+            assert_eq!(item_key("fixture:beta"), Some(beta));
+            assert_eq!(item_keys(), [alpha, beta]);
+        });
+    }
+
+    #[test]
     fn block_registry_second_resolution_keeps_first_and_names_new_ids() {
         fresh_parts(|| {
             let definition = |_: &str| {
@@ -1273,6 +1322,13 @@ mod tests {
         .unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(enchantment_keys(), before);
+        {
+            let table = ENCHANTMENTS.read().unwrap_or_else(|error| error.into_inner());
+            let names = table.as_ref().expect("enchantments are resolved");
+            assert!(!names.slots.contains_key("fixture:ench_gamma"));
+            let gamma = crate::Identifier::parse("fixture:ench_gamma").unwrap();
+            assert!(!names.identifiers.contains_key(&gamma));
+        }
         for key in enchantment_keys() {
             let id = enchantment_key_id(key).unwrap();
             assert_ne!(id, "fixture:ench_gamma");
