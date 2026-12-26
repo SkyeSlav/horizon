@@ -639,6 +639,9 @@ pub fn transfer_matching_with_host(
                 let went = transfer(host, from, to, resource, max - moved, tx)?;
                 moved += went;
                 moved_in_pass += went;
+                if moved == max {
+                    return Ok(moved);
+                }
             }
         }
         if moved_in_pass == 0 || moved == max {
@@ -1087,6 +1090,31 @@ mod tests {
                 owner: "badmod".to_owned()
             })
         );
+        assert_eq!(from_store.0.pages.get(), 1);
+    }
+
+    #[test]
+    fn transfer_matching_returns_at_max_before_a_repeated_cursor() {
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let stone = r[0].clone();
+        let (from_store, from) = cursor_store(
+            &[(&r[0], 10)],
+            u64::MAX,
+            1,
+            move |at, page, held| {
+                if at == 0 {
+                    page.push(stone.clone(), held.get(&stone).copied().unwrap_or(0));
+                    Some(1)
+                } else {
+                    Some(at)
+                }
+            },
+        );
+        let (_, into) = bulk(u64::MAX, &[]);
+        let host: &mut dyn ServerHost = &mut host;
+        let moved =
+            host.transaction(|host, tx| transfer_matching(host, &from, &into, |_| true, 10, tx));
+        assert_eq!(moved, Ok(10));
         assert_eq!(from_store.0.pages.get(), 1);
     }
 
