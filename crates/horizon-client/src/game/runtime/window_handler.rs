@@ -392,6 +392,9 @@ impl Game<'_> {
         {
             self.touch_yield();
         }
+        // Android only: part 11a promises no desktop change, so a
+        // desktop touchscreen does not get the play controls.
+        #[cfg(target_os = "android")]
         if let WindowEvent::Touch(touch) = event {
             // Touch is input for the idle frame limit, as the inner
             // handler's timestamp update had it before this branch

@@ -19,11 +19,13 @@ use super::{Game, Screen};
 use horizon_client::actions::Action;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
-use horizon_client_render::touch::{
-    TouchControls, camera_delta, hotbar_slot, projectile_crosshair,
-};
+use horizon_client_render::touch::{TouchControls, projectile_crosshair};
+#[cfg(target_os = "android")]
+use horizon_client_render::touch::{camera_delta, hotbar_slot};
 use std::collections::HashMap;
-use winit::event::{MouseButton, Touch, TouchPhase};
+use winit::event::MouseButton;
+#[cfg(target_os = "android")]
+use winit::event::{Touch, TouchPhase};
 use winit::keyboard::KeyCode;
 
 /// The play-touch state: the controls, and whether touch is the device in
@@ -76,6 +78,7 @@ impl Game<'_> {
     }
 
     /// A touch landed somewhere (menu or play): touch is in charge.
+    #[cfg(target_os = "android")]
     pub(super) fn touch_seen(&mut self) {
         // Reactivating after another device took over honors the yield's
         // deferred clear now, before this finger registers: a finger that
@@ -120,6 +123,7 @@ impl Game<'_> {
     }
 
     /// A touch event while playing (menus are part 9a/11b and do nothing yet).
+    #[cfg(target_os = "android")]
     pub(super) fn play_touch(&mut self, touch: Touch) {
         // A finger that landed before another device took over does not
         // keep steering: its release is the next poll's clear. A fresh
@@ -441,6 +445,7 @@ impl Game<'_> {
 
     /// Draw the controls over the HUD, after the pad overlay, only while
     /// playing with touch in charge and the HUD shown.
+    #[cfg(target_os = "android")]
     pub(super) fn draw_touch_controls(
         &mut self,
         size: [u32; 2],
