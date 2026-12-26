@@ -532,3 +532,17 @@ fn container_edges_keep_refusals_and_nest_trims() {
         ]
     );
 }
+
+#[test]
+fn an_earlier_newer_field_is_not_cleared_by_a_trimmed_container() {
+    let value = (Case::Newer, VecDeque::from([Case::Old]));
+    let mut out = Writer::for_revision(0);
+    out.put(&value);
+    assert_eq!(out.error(), Some(WireError::Newer("Case::Newer")));
+    assert_eq!(out.take_left_out(), None);
+
+    let mut owned = Writer::for_revision(0);
+    owned.put_owned(value);
+    assert_eq!(owned.error(), Some(WireError::Newer("Case::Newer")));
+    assert_eq!(owned.take_left_out(), None);
+}

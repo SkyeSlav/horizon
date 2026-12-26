@@ -287,6 +287,9 @@ impl Writer {
     /// would have.
     #[cold]
     fn put_known<T>(&mut self, items: impl ExactSizeIterator<Item = T>, put: fn(T, &mut Self)) {
+        if self.error.is_some() {
+            return;
+        }
         let count = self.bytes.len();
         self.put_len(items.len());
         let mut kept = 0u32;
