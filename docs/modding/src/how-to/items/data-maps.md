@@ -158,22 +158,24 @@ files on every server data load, merged as your own maps are, and each load repl
 - `neoforge:oxidizables` (`next_oxidation_stage`, optional `generate_block_transform`): the stage a
   random tick weathers a block to, its properties kept. A mapped block weathers only where the
   game's weathering already ticks it (vanilla's copper blocks), so naming another block does not
-  make it age by itself. `generate_block_transform` false still weathers forward, but that entry
-  generates no scrape step: the axe gets no mapped step back from it, and lightning stops at the
-  omitted step. Another entry sharing the stage may still generate one, and the axe's own
-  transform table can still apply to a block it already knows.
+  make it age by itself. `generate_block_transform` false still weathers forward and still
+  records the inverse step, so lightning still steps back through it, but that entry gives the
+  axe no mapped scrape step back from it. When another entry shares the stage, the axe takes the
+  entry that generates a transform; the axe's own transform table can still apply to a block it
+  already knows.
 - `neoforge:waxables` (`waxed`, optional `generate_block_transform`): the twin honeycomb waxes a
   block to, for the player's honeycomb and the dispenser's, its properties kept.
   `generate_block_transform` false still waxes forward, and the twin still counts as waxed, but
-  that entry generates no wax-off step: the axe gets no mapped wax-off from it. Another entry
-  sharing the twin may still generate one, and the axe's own transform table can still apply to
-  a block it already knows.
+  that entry gives the axe no mapped wax-off from it. When another entry shares the twin, the axe
+  takes the entry that generates a transform; the axe's own transform table can still apply to a
+  block it already knows.
 
 The axe reads the inverse maps before its own transform table: the oxidation inverse scrapes one
-stage back, the waxing inverse takes the wax off. They are derived from the forward maps on every
-load, never declared, and only from entries whose `generate_block_transform` is absent or true.
-Where several blocks share a next stage or a waxed twin, the one with the lowest block registry id
-among those that generate a transform is the one given back. That is a Horizon choice: NeoForge
+stage back, the waxing inverse takes the wax off. They are derived on every load from all forward
+map entries, never declared. The axe only steps from entries whose `generate_block_transform` is
+absent or true. Where several blocks share a next stage or a waxed twin, the one with the lowest
+block registry id among all entries is the one the full inverse gives back, and the one among
+those that generate a transform is the one the axe gives back. That is a Horizon choice: NeoForge
 keeps whichever its map iteration met last. A present `generate_block_transform` that is not a
 boolean skips the whole entry with a warning naming the map and the block.
 

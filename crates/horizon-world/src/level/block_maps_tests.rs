@@ -252,13 +252,11 @@ fn a_waxable_without_a_generated_transform_is_still_waxed_on_the_installed_maps(
     assert!(b.is_waxed(mossy));
 }
 
-/// A stage reached only by a `generate_block_transform` false entry keeps its
-/// weathering classification, so a strike on the terminal stage still starts
-/// the cleaning walks, but the omitted step back is not invented by registry
-/// naming for a vanilla copper stage either.
+/// A `generate_block_transform` false entry stops the axe only: the full inverse
+/// still records the step, so lightning steps back through it.
 #[test]
 #[ignore = "daily"]
-fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
+fn lightning_steps_back_past_a_false_entry() {
     let f = fixture();
     let mut w = World::new(f);
     let b = w.b();
@@ -269,8 +267,7 @@ fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
             .block_by_name(name)
             .map_or(u32::MAX, |id| u32::from(id.0))
     };
-    // Vanilla naming alone would step weathered back to exposed; the false
-    // entry omits that step, so lightning from oxidized stops at weathered.
+    // The false entry still fills the full inverse: weathered steps back to exposed.
     let one_way = json!({
         "next_oxidation_stage": "minecraft:weathered_copper",
         "generate_block_transform": false
@@ -281,19 +278,26 @@ fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
         std::iter::empty::<(&str, &serde_json::Value)>(),
         rank,
     ))));
+    let copper = w.id("copper_block", &[]);
+    let exposed = w.id("exposed_copper", &[]);
     let weathered = w.id("weathered_copper", &[]);
     let oxidized = w.id("oxidized_copper", &[]);
     {
         let sim = b.sim(&mut w.level, &mut w.ticks);
-        assert_eq!(sim.copper_stepped(weathered, false), None);
-        assert_eq!(sim.copper_stepped(oxidized, true), Some(weathered));
+        assert_eq!(sim.copper_stepped(weathered, false), Some(exposed));
+        // Oxidized names back to weathered, the inverse reaches exposed, then
+        // registry naming reaches copper_block.
+        assert_eq!(sim.copper_stepped(weathered, true), Some(copper));
+        assert_eq!(sim.copper_stepped(oxidized, true), Some(copper));
     }
+    // The axe reads only generating entries: no mapped scrape from weathered.
+    assert_eq!(b.mapped_scraped(weathered), None);
     w.put(at, oxidized);
     b.sim(&mut w.level, &mut w.ticks).lightning_clear_copper(at);
-    assert_eq!(w.get(at), weathered);
+    assert_eq!(w.get(at), copper);
 
-    // A custom terminal stage reached only by a false entry: the strike
-    // leaves it standing but still starts the walks, cleaning a neighbor.
+    // A custom chain whose last step is a false entry: lightning still walks
+    // the whole chain back, while the axe leaves the end as it is.
     let start = w.id("stone_bricks", &[]);
     let middle = w.id("cracked_stone_bricks", &[]);
     let end = w.id("mossy_stone_bricks", &[]);
@@ -311,6 +315,8 @@ fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
         std::iter::empty::<(&str, &serde_json::Value)>(),
         rank,
     ))));
+    assert_eq!(b.mapped_scraped(end), None);
+    assert_eq!(b.mapped_scraped(middle), Some(start));
     let mut neighbors = Vec::new();
     for x in -1..=1 {
         for y in -1..=1 {
@@ -325,7 +331,7 @@ fn lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage() {
     }
     w.put(at, end);
     b.sim(&mut w.level, &mut w.ticks).lightning_clear_copper(at);
-    assert_eq!(w.get(at), end);
+    assert_eq!(w.get(at), start);
     assert!(
         neighbors.iter().any(|pos| w.get(*pos) == start),
         "the walks cleaned no neighbor"

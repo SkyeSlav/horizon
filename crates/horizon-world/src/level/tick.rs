@@ -1903,23 +1903,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn copper_stepped(&self, state: BlockStateId, all_the_way: bool) -> Option<BlockStateId> {
         let b = self.b;
         let previous = |name: &str| -> Option<String> {
-            // A stage whose entries all omitted the generated inverse stops
-            // here: registry naming must not invent the step the map left out.
-            match b.read_block_maps(|maps| {
-                if let Some(previous) = maps.previous_oxidation(name) {
-                    Some(Some(previous.to_owned()))
-                } else if maps.scrape_omitted(name) {
-                    Some(None)
-                } else {
-                    None
-                }
-            }) {
-                Some(step) => step,
-                None => {
-                    let path = Self::copper_previous_name(name.strip_prefix("minecraft:")?)?;
-                    Some(format!("minecraft:{path}"))
-                }
+            if let Some(previous) =
+                b.read_block_maps(|maps| maps.previous_oxidation(name).map(str::to_owned))
+            {
+                return Some(previous);
             }
+            let path = Self::copper_previous_name(name.strip_prefix("minecraft:")?)?;
+            Some(format!("minecraft:{path}"))
         };
         let start: &str = &b.table.info(b.block(state)).name;
         let name = if all_the_way {
@@ -1950,10 +1940,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         b.read_block_maps(|maps| {
             let name = &*b.table.info(b.block(state)).name;
-            (maps.previous_oxidation(name).is_some()
-                || maps.next_oxidation(name).is_some()
-                || maps.is_oxidation_stage(name))
-            .then_some(())
+            (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
+                .then_some(())
         })
         .is_some()
     }

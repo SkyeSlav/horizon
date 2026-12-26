@@ -1,3 +1,3 @@
 # The installed-maps waxed check builds a World fixture from the prepared client resources.
 horizon-world level::tick::block_maps_tests::a_waxable_without_a_generated_transform_is_still_waxed_on_the_installed_maps lib daily resources
-horizon-world level::tick::block_maps_tests::lightning_stops_at_an_omitted_inverse_but_still_recognizes_the_stage lib daily resources
+horizon-world level::tick::block_maps_tests::lightning_steps_back_past_a_false_entry lib daily resources
