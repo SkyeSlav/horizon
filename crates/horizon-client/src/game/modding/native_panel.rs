@@ -454,7 +454,8 @@ impl Game<'_> {
             .of
             .as_ref()
             .is_none_or(|(converted, _)| *converted != owner);
-        if owner_changed || self.panel.converted_items != items_version {
+        let items_changed = owner_changed || self.panel.converted_items != items_version;
+        if items_changed {
             let items = world_items!(self);
             let stacks = shown
                 .items
@@ -464,24 +465,16 @@ impl Game<'_> {
             self.panel.stacks = stacks;
             self.panel.converted_items = items_version;
         }
-        if owner_changed || self.panel.converted_recipes != recipes_version {
+        if items_changed || self.panel.converted_recipes != recipes_version {
             // The page is taken out and put back rather than cloned: at the
             // recipe cap a copy is the whole page again.
             let page = self.panel.native.as_mut().and_then(|s| s.recipes.take());
             let items = world_items!(self);
             // The same title again (the mod updating its buttons) keeps the page.
             let old = self.panel.recipes.take();
-            let atlas = &self.gui.atlas;
-            let names = &self.pack.names;
-            self.panel.recipes = page.as_ref().map(|page| {
-                super::native_panel_recipes::Pages::new(
-                    items,
-                    page,
-                    old,
-                    |id| names.display_item(id),
-                    |text| atlas.font.width(text),
-                )
-            });
+            self.panel.recipes = page
+                .as_ref()
+                .map(|page| super::native_panel_recipes::Pages::new(items, page, old));
             if let Some(shown) = self.panel.native.as_mut() {
                 shown.recipes = page;
             }
