@@ -465,7 +465,7 @@ impl Game<'_> {
             self.panel.stacks = stacks;
             self.panel.converted_items = items_version;
         }
-        if items_changed || self.panel.converted_recipes != recipes_version {
+        if owner_changed || self.panel.converted_recipes != recipes_version {
             // The page is taken out and put back rather than cloned: at the
             // recipe cap a copy is the whole page again.
             let page = self.panel.native.as_mut().and_then(|s| s.recipes.take());
@@ -479,6 +479,13 @@ impl Game<'_> {
                 shown.recipes = page;
             }
             self.panel.converted_recipes = recipes_version;
+        } else if items_changed {
+            // An item-list refresh alone keeps the resolved recipes; only
+            // the tab icons re-resolve against the item table.
+            let items = world_items!(self);
+            if let Some(pages) = self.panel.recipes.as_mut() {
+                pages.refresh_tabs(items);
+            }
         }
         self.panel.of = Some((owner.clone(), version));
         Some(owner)

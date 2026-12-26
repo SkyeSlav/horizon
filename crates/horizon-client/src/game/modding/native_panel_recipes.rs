@@ -80,6 +80,9 @@ impl RecipePage {
         let cycle = |mut list: Vec<BrowserStack>| {
             list.truncate(SLOT_STACKS);
             list.retain(|s| s.components.len() <= STACK_COMPONENT_BYTES);
+            // Filtering keeps the backing store; release what was discarded
+            // so the count cap is also a memory cap.
+            list.shrink_to_fit();
             list
         };
         let mut recipes: Vec<BrowserRecipe> = recipes
@@ -124,6 +127,7 @@ impl RecipePage {
             cap_stack_components(tab);
         }
         apply_page_budgets(&mut recipes, &mut tabs, PAGE_STACKS, PAGE_PAYLOAD_BYTES);
+        shrink_page(&mut recipes, &mut tabs);
         (!recipes.is_empty()).then(|| Self {
             title: cut_text(title, TITLE_BYTES),
             tabs,
@@ -147,7 +151,8 @@ fn cut_text(text: &str, limit: usize) -> String {
 
 fn cap_stack_components(stack: &mut BrowserStack) {
     if stack.components.len() > STACK_COMPONENT_BYTES {
-        stack.components.clear();
+        // Replace, not clear: clear keeps the oversized allocation.
+        stack.components = String::new();
     }
 }
 
@@ -156,7 +161,7 @@ fn cap_well(mut well: mod_api::RecipeWell) -> mod_api::RecipeWell {
     match &mut well.icon {
         mod_api::WellIcon::Item(stack) => cap_stack_components(stack),
         mod_api::WellIcon::Sprite { name, .. } if name.len() > SPRITE_NAME_BYTES => {
-            name.clear();
+            *name = String::new();
         }
         _ => {}
     }
@@ -221,6 +226,11 @@ fn tag_encoded_bytes(tag: &mod_api::Tag, limit: usize) -> usize {
     total
 }
 
+/// A string as encoded: its bytes plus a length prefix, rounded up.
+fn str_encoded_bytes(value: &str) -> usize {
+    value.len().saturating_add(8)
+}
+
 fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
     enum Work<'a> {
         Text(&'a mod_api::Text),
@@ -231,36 +241,43 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
     while let Some(work) = pending.pop() {
         match work {
             Work::Text(text) => {
-                total = total.saturating_add(16);
+                // Fixed fields beside the strings: content and style
+                // discriminants, option tags, the shadow colour and the
+                // five decoration flags, and the children count.
+                total = total.saturating_add(64);
                 if total > limit {
                     return total;
                 }
                 match &text.content {
-                    mod_api::text::TextContent::Literal(s) => total = total.saturating_add(s.len()),
+                    mod_api::text::TextContent::Literal(s) => {
+                        total = total.saturating_add(str_encoded_bytes(s))
+                    }
                     mod_api::text::TextContent::Translatable {
                         key,
                         fallback,
                         arguments,
                     } => {
-                        total = total.saturating_add(key.len());
+                        total = total.saturating_add(str_encoded_bytes(key));
                         if let Some(fallback) = fallback {
-                            total = total.saturating_add(fallback.len());
+                            total = total.saturating_add(str_encoded_bytes(fallback));
                         }
                         pending.extend(arguments.iter().map(Work::Text));
                     }
-                    mod_api::text::TextContent::Keybind(s) => total = total.saturating_add(s.len()),
+                    mod_api::text::TextContent::Keybind(s) => {
+                        total = total.saturating_add(str_encoded_bytes(s))
+                    }
                     mod_api::text::TextContent::Selector {
                         pattern,
                         separator,
                     } => {
-                        total = total.saturating_add(pattern.len());
+                        total = total.saturating_add(str_encoded_bytes(pattern));
                         if let Some(separator) = separator {
                             pending.push(Work::Text(separator));
                         }
                     }
                     mod_api::text::TextContent::Score { name, objective } => {
-                        total = total.saturating_add(name.len());
-                        total = total.saturating_add(objective.len());
+                        total = total.saturating_add(str_encoded_bytes(name));
+                        total = total.saturating_add(str_encoded_bytes(objective));
                     }
                     mod_api::text::TextContent::Nbt {
                         path,
@@ -268,11 +285,11 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                         separator,
                         ..
                     } => {
-                        total = total.saturating_add(path.len());
+                        total = total.saturating_add(str_encoded_bytes(path));
                         total = total.saturating_add(match source {
                             mod_api::text::TextNbtSource::Block(s)
                             | mod_api::text::TextNbtSource::Entity(s)
-                            | mod_api::text::TextNbtSource::Storage(s) => s.len(),
+                            | mod_api::text::TextNbtSource::Storage(s) => str_encoded_bytes(s),
                         });
                         if let Some(separator) = separator {
                             pending.push(Work::Text(separator));
@@ -282,14 +299,18 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                         mod_api::text::TextObject::Player {
                             profile, fallback, ..
                         } => {
+                            if profile.id.is_some() {
+                                total = total.saturating_add(16);
+                            }
                             if let Some(name) = &profile.name {
-                                total = total.saturating_add(name.len());
+                                total = total.saturating_add(str_encoded_bytes(name));
                             }
                             for property in &profile.properties {
-                                total = total.saturating_add(property.name.len());
-                                total = total.saturating_add(property.value.len());
+                                total =
+                                    total.saturating_add(16 + str_encoded_bytes(&property.name));
+                                total = total.saturating_add(str_encoded_bytes(&property.value));
                                 if let Some(signature) = &property.signature {
-                                    total = total.saturating_add(signature.len());
+                                    total = total.saturating_add(str_encoded_bytes(signature));
                                 }
                                 pending.push(Work::Tag(&property.metadata));
                             }
@@ -303,8 +324,8 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                             sprite,
                             fallback,
                         } => {
-                            total = total.saturating_add(atlas.len());
-                            total = total.saturating_add(sprite.len());
+                            total = total.saturating_add(str_encoded_bytes(atlas));
+                            total = total.saturating_add(str_encoded_bytes(sprite));
                             if let Some(fallback) = fallback {
                                 pending.push(Work::Text(fallback));
                             }
@@ -316,13 +337,13 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                 }
                 let style = &text.style;
                 if let Some(color) = &style.color {
-                    total = total.saturating_add(color.len());
+                    total = total.saturating_add(str_encoded_bytes(color));
                 }
                 if let Some(insertion) = &style.insertion {
-                    total = total.saturating_add(insertion.len());
+                    total = total.saturating_add(str_encoded_bytes(insertion));
                 }
                 if let Some(font) = &style.font {
-                    total = total.saturating_add(font.len());
+                    total = total.saturating_add(str_encoded_bytes(font));
                 }
                 if let Some(click) = &style.click {
                     match click {
@@ -330,12 +351,13 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                         | mod_api::text::TextClick::SuggestCommand(s)
                         | mod_api::text::TextClick::RunCommand(s)
                         | mod_api::text::TextClick::CopyToClipboard(s) => {
-                            total = total.saturating_add(s.len());
+                            total = total.saturating_add(str_encoded_bytes(s));
                         }
-                        mod_api::text::TextClick::ChangePage(_) => {}
+                        // The page number itself.
+                        mod_api::text::TextClick::ChangePage(_) => total = total.saturating_add(4),
                         mod_api::text::TextClick::ShowDialog(tag) => pending.push(Work::Tag(tag)),
                         mod_api::text::TextClick::Custom { id, payload } => {
-                            total = total.saturating_add(id.len());
+                            total = total.saturating_add(str_encoded_bytes(id));
                             if let Some(payload) = payload {
                                 pending.push(Work::Tag(payload));
                             }
@@ -346,13 +368,15 @@ fn text_encoded_bytes(text: &mod_api::Text, limit: usize) -> usize {
                     match hover {
                         mod_api::text::TextHover::Text(text) => pending.push(Work::Text(text)),
                         mod_api::text::TextHover::Item { id, components, .. } => {
-                            total = total.saturating_add(id.len());
+                            // The display count beside the id.
+                            total = total.saturating_add(4 + str_encoded_bytes(id));
                             if let Some(components) = components {
                                 pending.push(Work::Tag(components));
                             }
                         }
                         mod_api::text::TextHover::Entity { kind, name, .. } => {
-                            total = total.saturating_add(kind.len());
+                            // The entity UUID beside the kind.
+                            total = total.saturating_add(16 + str_encoded_bytes(kind));
                             if let Some(name) = name {
                                 pending.push(Work::Text(name));
                             }
@@ -409,6 +433,62 @@ fn keep_alternatives(
     });
 }
 
+/// Spends a retained icon against the budgets: it always reserves one stack
+/// entry, even when its components are cleared for payload, so alternatives
+/// cannot take the place it keeps.
+fn spend_icon(stack: &mut BrowserStack, stacks_left: &mut usize, bytes_left: &mut usize) {
+    if *stacks_left > 0 {
+        *stacks_left -= 1;
+        if stack.components.len() <= *bytes_left {
+            *bytes_left -= stack.components.len();
+            return;
+        }
+    }
+    stack.components = String::new();
+}
+
+/// Releases the backing store of everything filtering or truncating cut, so
+/// the page bounds hold as a memory limit and not only a count limit.
+fn shrink_page(recipes: &mut Vec<BrowserRecipe>, tabs: &mut Vec<BrowserStack>) {
+    recipes.shrink_to_fit();
+    tabs.shrink_to_fit();
+    for tab in tabs.iter_mut() {
+        tab.components.shrink_to_fit();
+    }
+    for recipe in recipes.iter_mut() {
+        recipe.slots.shrink_to_fit();
+        recipe.results.shrink_to_fit();
+        recipe.fluid_inputs.shrink_to_fit();
+        recipe.fluid_outputs.shrink_to_fit();
+        recipe.extra_inputs.shrink_to_fit();
+        recipe.extra_outputs.shrink_to_fit();
+        recipe.note.shrink_to_fit();
+        for stacks in recipe
+            .slots
+            .iter_mut()
+            .chain(recipe.results.iter_mut().map(|result| &mut result.stacks))
+        {
+            stacks.shrink_to_fit();
+            for stack in stacks.iter_mut() {
+                stack.components.shrink_to_fit();
+            }
+        }
+        for well in recipe
+            .extra_inputs
+            .iter_mut()
+            .chain(recipe.extra_outputs.iter_mut())
+        {
+            well.unit.shrink_to_fit();
+            well.tooltip.shrink_to_fit();
+            match &mut well.icon {
+                mod_api::WellIcon::Item(stack) => stack.components.shrink_to_fit(),
+                mod_api::WellIcon::Sprite { name, .. } => name.shrink_to_fit(),
+                _ => {}
+            }
+        }
+    }
+}
+
 fn apply_page_budgets(
     recipes: &mut [BrowserRecipe],
     tabs: &mut [BrowserStack],
@@ -444,11 +524,10 @@ fn apply_page_budgets(
         first_kept.push((slots, results));
     }
 
-    // (2) Tab icons then extra-well item icons: place kept, components cleared if not fitting.
+    // (2) Tab icons then extra-well item icons: place kept and a stack entry
+    // reserved, components cleared if the payload does not fit.
     for tab in tabs.iter_mut() {
-        if !spend(tab, &mut stacks_left, &mut bytes_left) {
-            tab.components.clear();
-        }
+        spend_icon(tab, &mut stacks_left, &mut bytes_left);
     }
     for recipe in recipes.iter_mut() {
         for well in recipe
@@ -456,10 +535,8 @@ fn apply_page_budgets(
             .iter_mut()
             .chain(recipe.extra_outputs.iter_mut())
         {
-            if let mod_api::WellIcon::Item(stack) = &mut well.icon
-                && !spend(stack, &mut stacks_left, &mut bytes_left)
-            {
-                stack.components.clear();
+            if let mod_api::WellIcon::Item(stack) = &mut well.icon {
+                spend_icon(stack, &mut stacks_left, &mut bytes_left);
             }
         }
     }
@@ -677,6 +754,14 @@ impl Pages {
                     .collect(),
             };
             *r.resolved.borrow_mut() = Some(resolved);
+        }
+    }
+
+    /// Re-resolves the tab icons against a refreshed item table, keeping the
+    /// resolved recipes: an item-list update is not a recipe change.
+    pub(super) fn refresh_tabs(&mut self, items: &horizon_client::items::Items) {
+        for (sent, resolved) in &mut self.tabs {
+            *resolved = browser_stack(items, sent);
         }
     }
 

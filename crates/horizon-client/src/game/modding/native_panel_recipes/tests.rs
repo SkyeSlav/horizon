@@ -755,6 +755,7 @@ fn a_recipe_page_keeps_sixty_four_tabs_and_twelve_results() {
     let tabs = vec![dummy_stack(); 65];
     let page = RecipePage::new("Cats", tabs, 40, vec![dummy_view(13)]).unwrap();
     assert_eq!(page.tabs.len(), 64);
+    assert!(page.tabs.capacity() <= 64, "truncation releases the rest");
     assert_eq!(page.tab, 40);
     assert_eq!(page.recipes[0].results.len(), 12);
 }
@@ -1433,24 +1434,114 @@ fn pages_resolve_only_the_current_page_slice() {
     let mut recipe = dummy_view(0);
     recipe.slots = vec![vec![dummy_stack()]];
     let page = RecipePage::new("Lazy", Vec::new(), 0, vec![recipe; 4096]).unwrap();
-    let items = horizon_client::items::Items::empty();
+    let mut items = horizon_client::items::Items::empty();
+    std::sync::Arc::make_mut(&mut items.items).insert(
+        std::sync::Arc::from("minecraft:stone"),
+        horizon_client::items::ItemInfo {
+            id: std::sync::Arc::from("minecraft:stone"),
+            max_stack: 64,
+            ..Default::default()
+        },
+    );
     let mut pages = Pages::new(&items, &page, None);
     assert_eq!(pages.resolved_count(), 0);
     let layout = test_layout(4, 90.0);
     let first = pages.cached(&layout).slices[0];
+    assert!(
+        pages.slot_now(first.start, 0).is_none(),
+        "nothing resolved yet"
+    );
     pages.resolve_shown(&layout, &items, &|id| id.to_owned(), &approx_width);
     assert_eq!(pages.resolved_count(), first.end - first.start);
+    let (sent, stack) = pages.slot_now(first.start, 0).expect("stone resolves");
+    assert_eq!(&*stack.item, "minecraft:stone");
+    assert_eq!(sent, dummy_stack());
+    match recipe_hover_click(
+        RecipeHover::Slot {
+            recipe: first.start,
+            slot: 0,
+            sent,
+            stack,
+        },
+        false,
+    ) {
+        Some(BrowserEvent::SlotClicked {
+            recipe,
+            slot,
+            stack: Some(clicked),
+            right: false,
+        }) => {
+            assert_eq!(recipe as usize, first.start);
+            assert_eq!(slot, 0);
+            assert_eq!(clicked, dummy_stack());
+        }
+        _ => panic!("expected SlotClicked with the sent stack"),
+    }
     let second = {
         let cached = pages.cached(&layout);
         assert!(cached.slices.len() > 1, "need a second page");
         cached.slices[1]
     };
     pages.page = 1;
+    assert!(
+        pages.slot_now(second.start, 0).is_none(),
+        "second page still lazy"
+    );
     pages.resolve_shown(&layout, &items, &|id| id.to_owned(), &approx_width);
     assert_eq!(
         pages.resolved_count(),
         (first.end - first.start) + (second.end - second.start)
     );
+    let (sent, stack) = pages.slot_now(second.start, 0).expect("stone resolves");
+    assert_eq!(&*stack.item, "minecraft:stone");
+    match recipe_hover_click(
+        RecipeHover::Slot {
+            recipe: second.start,
+            slot: 0,
+            sent,
+            stack,
+        },
+        true,
+    ) {
+        Some(BrowserEvent::SlotClicked {
+            recipe,
+            slot: 0,
+            stack: Some(clicked),
+            right: true,
+        }) => {
+            assert_eq!(recipe as usize, second.start);
+            assert_eq!(clicked, dummy_stack());
+        }
+        _ => panic!("expected SlotClicked with the sent stack"),
+    }
+}
+
+/// A tab refresh against a new item table keeps the resolved recipes.
+#[test]
+fn refreshing_tabs_keeps_resolved_recipes() {
+    init_recipe_panel();
+    let mut recipe = dummy_view(0);
+    recipe.slots = vec![vec![dummy_stack()]];
+    let page = RecipePage::new("Tabs", vec![dummy_stack()], 0, vec![recipe]).unwrap();
+    let empty = horizon_client::items::Items::empty();
+    let mut pages = Pages::new(&empty, &page, None);
+    assert!(pages.tabs[0].1.is_none(), "no stone in the empty table");
+    let layout = test_layout(4, 90.0);
+    let mut items = horizon_client::items::Items::empty();
+    std::sync::Arc::make_mut(&mut items.items).insert(
+        std::sync::Arc::from("minecraft:stone"),
+        horizon_client::items::ItemInfo {
+            id: std::sync::Arc::from("minecraft:stone"),
+            max_stack: 64,
+            ..Default::default()
+        },
+    );
+    pages.resolve_shown(&layout, &items, &|id| id.to_owned(), &approx_width);
+    assert_eq!(pages.resolved_count(), 1);
+    pages.refresh_tabs(&items);
+    assert_eq!(pages.resolved_count(), 1, "resolved recipes survive");
+    let tab = pages.tabs[0].1.as_ref().expect("tab icon resolves now");
+    assert_eq!(&*tab.item, "minecraft:stone");
 }
 
 /// A late page counter fits between the arrows of a narrow panel: the full
@@ -1533,6 +1624,7 @@ fn sprite_names_over_the_limit_are_cleared_and_at_the_limit_kept() {
     match &page.recipes[0].extra_inputs[0].icon {
         mod_api::WellIcon::Sprite { name, tint } => {
             assert!(name.is_empty());
+            assert_eq!(name.capacity(), 0, "clearing must release the allocation");
             assert_eq!(*tint, 0xFF00CCFF);
         }
         _ => panic!("expected sprite icon"),
@@ -1601,9 +1693,13 @@ fn oversized_cycle_stacks_are_skipped_and_icon_components_cleared() {
     assert_eq!(page.recipes[0].results[0].stacks.len(), 2);
     assert_eq!(page.tabs.len(), 2);
     assert!(page.tabs[0].components.is_empty());
+    assert_eq!(page.tabs[0].components.capacity(), 0);
     assert_eq!(page.tabs[1].components.len(), STACK_COMPONENT_BYTES);
     match &page.recipes[0].extra_inputs[0].icon {
-        mod_api::WellIcon::Item(stack) => assert!(stack.components.is_empty()),
+        mod_api::WellIcon::Item(stack) => {
+            assert!(stack.components.is_empty());
+            assert_eq!(stack.components.capacity(), 0);
+        }
         _ => panic!("expected item icon"),
     }
     match &page.recipes[0].extra_outputs[0].icon {
@@ -1678,4 +1774,89 @@ fn page_payload_budget_cuts_later_first_stacks() {
     // slot cycles through the alternative that does.
     assert_eq!(recipes[1].slots[0].len(), 1);
     assert!(recipes[1].slots[0][0].components.is_empty());
+}
+
+/// A retained icon reserves its stack entry even when its components are
+/// cleared, so an alternative cannot take its place in the budget.
+#[test]
+fn cleared_icons_still_reserve_a_stack_entry() {
+    init_recipe_panel();
+    let mut recipe = dummy_view(0);
+    recipe.slots = vec![vec![dummy_stack(), dummy_stack()]];
+    recipe.extra_inputs = vec![mod_api::RecipeWell::new(
+        mod_api::WellIcon::Item(stack_with_components(500)),
+        1,
+    )];
+    let mut recipes = vec![recipe];
+    let mut tabs = vec![stack_with_components(500)];
+    // Entries: first stack, tab icon, well icon. The payload fits none of
+    // the icon components, and no entry is left for the alternative.
+    apply_page_budgets(&mut recipes, &mut tabs, 3, 100);
+    assert_eq!(
+        recipes[0].slots[0].len(),
+        1,
+        "alternative has no entry left"
+    );
+    assert!(tabs[0].components.is_empty());
+    assert_eq!(tabs[0].components.capacity(), 0);
+    match &recipes[0].extra_inputs[0].icon {
+        mod_api::WellIcon::Item(stack) => {
+            assert!(stack.components.is_empty());
+            assert_eq!(stack.components.capacity(), 0);
+        }
+        _ => panic!("expected item icon"),
+    }
+}
+
+/// Filtering a cycle releases its backing store, not only its length.
+#[test]
+fn filtered_cycles_release_their_backing_store() {
+    init_recipe_panel();
+    let over = stack_with_components(STACK_COMPONENT_BYTES + 1);
+    let mut cycle = vec![over; 200];
+    cycle.push(dummy_stack());
+    let mut recipe = dummy_view(0);
+    recipe.slots = vec![cycle];
+    let page = RecipePage::new("T", Vec::new(), 0, vec![recipe]).unwrap();
+    assert_eq!(page.recipes[0].slots[0].len(), 1);
+    assert!(
+        page.recipes[0].slots[0].capacity() <= SLOT_STACKS,
+        "capacity {} keeps discarded stacks",
+        page.recipes[0].slots[0].capacity()
+    );
+    assert!(page.recipes.capacity() <= page.recipes.len().max(1));
+}
+
+/// The encoded bound charges fixed fields: a page-change click, style
+/// scalars and a hover entity UUID all count beside the strings.
+#[test]
+fn encoded_bound_charges_fixed_fields() {
+    init_recipe_panel();
+    let mut style = mod_api::text::TextStyle::default();
+    style.click = Some(mod_api::text::TextClick::ChangePage(1));
+    let text = mod_api::Text::literal("a".repeat(8144)).with_style(style);
+    assert!(
+        text_encoded_bytes(&text, usize::MAX) >= 8196,
+        "8144 chars plus a page change encodes past the tooltip cap"
+    );
+    let mut recipe = dummy_view(0);
+    recipe.extra_inputs = vec![recipe_well("s", "").with_tooltip(vec![text])];
+    let page = RecipePage::new("T", Vec::new(), 0, vec![recipe]).unwrap();
+    assert!(page.recipes[0].extra_inputs[0].tooltip.is_empty());
+
+    let plain = mod_api::Text::literal("x");
+    let mut style = mod_api::text::TextStyle::default();
+    style.shadow_color = Some(0xFF000000);
+    style.bold = Some(true);
+    style.hover = Some(mod_api::text::TextHover::Entity {
+        kind: "minecraft:pig".into(),
+        id: [1, 2],
+        name: None,
+    });
+    let styled = mod_api::Text::literal("x").with_style(style);
+    assert!(
+        text_encoded_bytes(&styled, usize::MAX)
+            >= text_encoded_bytes(&plain, usize::MAX) + 16 + "minecraft:pig".len(),
+        "hover UUID and kind count beside the literal"
+    );
 }
