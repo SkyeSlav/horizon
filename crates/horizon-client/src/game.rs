@@ -1506,6 +1506,8 @@ struct Game<'a> {
     pad: pad::Pads,
     /// Play touch controls (Android touch input, part 11a).
     touch_play: android_touch::PlayTouch,
+    /// Menu touch gesture state (Android touch input, parts 9a/11b).
+    touch_menu: android_menu::MenuTouch,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -12468,6 +12470,7 @@ impl<'a> Game<'a> {
             last_input: now,
             pad: Default::default(),
             touch_play: Default::default(),
+            touch_menu: Default::default(),
             input_source: play_input::input_source(role),
             frames: 0,
             framerate_limit_answer: None,
