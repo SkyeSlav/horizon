@@ -129,6 +129,34 @@ const IDLE_TICKS: u32 = 300;
 /// Ticks between an autosave that failed and its next try.
 pub(in crate::game) const AUTOSAVE_RETRY_TICKS: u32 = 20;
 
+/// Gives back the room a level's entity lists kept from a crowd, in place (`Game`) or parked.
+macro_rules! trim_entity_lists {
+    ($level:ident, $($projectiles:ident).+, $($knots:ident).+, $($general:ident).+) => {{
+        $level.mobs.trim();
+        $level.dropped.trim();
+        $level.orbs.trim();
+        $level.armor_stands.trim();
+        $level.item_frames.trim();
+        $level.paintings.trim();
+        $level.boats.trim();
+        $level.carts.trim();
+        $level.others.trim();
+        $level.tnts.trim();
+        $level.cushions.trim();
+        $level.falling.trim();
+        $level.rockets.trim();
+        $level.tridents.trim();
+        $level.ominous_spawners.trim();
+        $level.breath_clouds.trim();
+        $level.crystals.trim();
+        $level.fangs.list.trim();
+        $level.$($projectiles).+.trim();
+        $level.$($knots).+.trim();
+        $level.$($general).+.rows.trim();
+    }};
+}
+pub(super) use trim_entity_lists;
+
 /// A level that is not in place: every per-level field of `Game`.
 pub(super) struct Parked {
     pub(super) world: World,
@@ -199,6 +227,8 @@ pub(super) struct Parked {
     /// The hub's tracked entities of this level (`LanHost::states`), as its last tick described
     /// them: what its players' moves are checked against before this tick describes them again.
     lan_states: horizon_client::lan::entity::States,
+    /// The player each of this level's mobs is bound to (`LanHost::mob_players`).
+    mob_players: horizon_client::fast_hash::FxHashMap<u32, u32>,
     /// Only the per-level parts of these are used (`swap_level`).
     anims: BlockEntityAnims,
     pub(super) raiding: Raiding,
@@ -220,6 +250,16 @@ pub(super) struct Parked {
 }
 
 impl Parked {
+    /// [`Game::trim_room`] for a level that is not in place.
+    pub(super) fn trim_room(&mut self) {
+        let level = self;
+        trim_entity_lists!(level, projectiles, knots, general);
+        level.block_ticks.trim();
+        level.world.block_entities.trim();
+        level.random_tick_sections.trim();
+        level.portal_sections.trim();
+        level.travel_sections.trim();
+    }
     resident_owners!(
         define_resident_access,
         self,
@@ -1103,6 +1143,7 @@ impl Game<'_> {
             lan_entity_events: Vec::new(),
             lan_critical_hits: Vec::new(),
             lan_states: Default::default(),
+            mob_players: Default::default(),
             anims: Default::default(),
             raiding: Default::default(),
             sculk: Default::default(),
@@ -1458,6 +1499,8 @@ impl Game<'_> {
             }
             if let Some(h) = self.lan.as_mut() {
                 std::mem::swap(&mut h.border_sent, &mut p.border_sent);
+                // A level's mob pass forgets the players of mobs it does not have.
+                std::mem::swap(&mut h.mob_players, &mut p.mob_players);
             }
             p.idle = 0;
             let left = std::mem::replace(&mut self.dim, target);
@@ -1563,6 +1606,11 @@ impl Game<'_> {
         let mut moved = Vec::new();
         for id in ordered {
             p.persist.move_object_to(id, &mut self.persist);
+            if let Some(conn) = p.mob_players.remove(&id)
+                && let Some(host) = self.lan.as_mut()
+            {
+                host.mob_players.insert(id, conn);
+            }
             if id == root {
                 continue;
             }
@@ -2066,6 +2114,9 @@ impl Game<'_> {
         next: &mut Instant,
         paused: bool,
     ) -> Option<Duration> {
+        if self.is_dedicated_server() {
+            horizon_threads::jobs::pool().lend_core(self.pregenerates_unwatched());
+        }
         let now = Instant::now();
         if !paused && self.clock.sprinting() {
             *next = now;
@@ -2368,8 +2419,11 @@ impl Game<'_> {
         let saved = self.save_level_queued();
         // Whatever the save did, the level in place is the one before.
         self.enter_level(back)?;
-        let tickets_failed = match saved {
-            Err(error) if error.is::<super::persist::TicketSaveError>() => {
+        let save_incomplete = match saved {
+            Err(error)
+                if error.is::<super::persist::TicketSaveError>()
+                    || error.is::<super::persist::AttachmentSaveError>() =>
+            {
                 log::error!("{error}; the level stays open and its next close tries again");
                 true
             }
@@ -2379,7 +2433,7 @@ impl Game<'_> {
             }
         };
         if let Some(p) = self.levels.parked.get_mut(&dim) {
-            if tickets_failed {
+            if save_incomplete {
                 p.not_closing();
             } else {
                 p.closing = true;
@@ -2463,11 +2517,6 @@ impl Game<'_> {
             self.entity_attachments.remove(id);
         }
         self.enter_level(back)?;
-        // The level leaves memory after its save: its failed entity reads are
-        // forgotten with it, not carried into a later open of the level.
-        if let Some(parked) = self.levels.parked.get(&dim) {
-            parked.save.clear_failed_entity_reads();
-        }
         self.levels.parked.remove(&dim);
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Unload, &census);
@@ -2551,18 +2600,6 @@ impl Game<'_> {
     pub(in crate::game) fn level_saves(&self) -> impl Iterator<Item = &SaveDir> {
         let parked = self.levels.parked.values().map(|level| &*level.save);
         parked.chain([&*self.save])
-    }
-
-    /// Forget every level's failed entity reads. Only once no save can
-    /// follow: a closing that precedes the final save (a failed or crashing
-    /// stop saves afterwards, in `finish_server_save`) must keep its marks
-    /// until that save has skipped the unread records, so this is not part
-    /// of `native_levels_closing`.
-    pub(in crate::game) fn clear_failed_entity_reads(&mut self) {
-        self.save.clear_failed_entity_reads();
-        for parked in self.levels.parked.values() {
-            parked.save.clear_failed_entity_reads();
-        }
     }
 
     /// Save the levels mods asked for since the last tick, each as an autosave does but with its
@@ -2703,6 +2740,10 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::{
+        chunk::Chunk,
+        save::{LevelShape, dimension_dir},
+    };
 
     #[test]
     fn levels_clear_empties_parked_and_heard_open() {
@@ -2777,7 +2818,7 @@ mod tests {
             return;
         }
         use crate::game::native_guest_turn_tests::with_guests;
-        use horizon_client::{chunk::Chunk, containers::BlockEntity, items::ItemStack};
+        use horizon_client::{containers::BlockEntity, items::ItemStack};
         use horizon_core::provenance::{
             AlertKind, Census, Held, Loaded, Location, Origin, Pass, Place, StackId,
         };
@@ -3455,8 +3496,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_player_spawn_ticket_ends_when_its_chunks_fail_to_generate() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::streaming::{ChunkGenerator, Proto, Streaming};
+        use horizon_client::streaming::{ChunkGenerator, Proto};
 
         struct Fails;
         impl ChunkGenerator for Fails {
@@ -3577,10 +3617,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-level-close");
@@ -3683,10 +3719,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-write");
@@ -3761,7 +3793,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn rejected_terrain_keeps_the_level_parked_until_repaired() {
-        use horizon_client::chunk::Chunk;
         use horizon_core::nbt::Tag;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
@@ -3819,10 +3850,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-listed");

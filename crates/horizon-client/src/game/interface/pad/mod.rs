@@ -77,13 +77,13 @@ pub(super) struct Pads {
     pub(super) edges: Edges,
     activity: gamepad::Activity,
     context: Option<Context>,
-    blocked_sticks: [bool; 2],
+    blocked_sticks: [StickBlock; 2],
     /// Releases use the action that received the press, even after a rebind.
-    actions: [Vec<&'static str>; 16],
+    actions: [Vec<&'static str>; Button::ALL.len()],
     /// The game tick each button went down in, and releases held back until
     /// a tick has passed: vanilla samples keys once per tick, so a click
     /// shorter than that (a quick stick click for sprint) would be lost.
-    pressed_at: [Option<u64>; 16],
+    pressed_at: [Option<u64>; Button::ALL.len()],
     late_releases: Vec<Button>,
     /// The merged state of the last poll.
     pub(super) state: PadState,
@@ -100,6 +100,8 @@ pub(super) struct Pads {
     pub(super) style: GlyphStyle,
     /// The controller driving this player, or else the first one its own reader sees.
     pub(super) device: Option<Device>,
+    /// `device` is the platform's controller (`gamepad::platform`), not the game's own reader's.
+    platform_device: bool,
     /// Controllers that came and went at this game's own reader since the last poll.
     connections: Vec<Connection>,
     /// The right stick's turn still easing out under the cinematic camera.
@@ -166,6 +168,7 @@ struct StickSample {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Context {
     screen: u64,
+    inventory: bool,
     focus_navigation: bool,
     focused: bool,
     osk: bool,
@@ -182,7 +185,9 @@ mod parity_tests;
 mod radial_play;
 #[cfg(test)]
 mod source_tests;
+mod stick_block;
 pub(super) use hardware::{PadId, PadRouter};
+use stick_block::StickBlock;
 
 /// How many of the radial menu's last actions `pad status` lists.
 const RADIAL_RUNS_KEPT: usize = 16;
@@ -330,6 +335,44 @@ mod hardware {
 }
 
 impl Pads {
+    /// The game's own reader, with the platform's controller on top: on iOS, the pad Apple's
+    /// GameController framework reads (`gamepad::platform`), which gilrs can't reach there.
+    fn read_with_platform(&mut self) -> PadState {
+        let own = self.read();
+        for change in gamepad::platform::take_changes() {
+            self.connections.push(match change {
+                gamepad::platform::Change::Connected { style, .. } => Connection::Connected(style),
+                gamepad::platform::Change::Disconnected => {
+                    // What it held ends without acting, and its name goes.
+                    self.menu.drop_held();
+                    self.radial.cancel();
+                    self.seen = gamepad::Seen::broken();
+                    if std::mem::take(&mut self.platform_device) {
+                        self.device = None;
+                    }
+                    Connection::Disconnected { active: true }
+                }
+            });
+        }
+        let Some((pad, seen)) = gamepad::platform::poll() else {
+            return own;
+        };
+        // No pad of the game's own reader playing: the platform's shows its glyphs.
+        if self.device.is_none() || own == PadState::default() {
+            self.style = pad.style;
+            self.seen = seen;
+            self.platform_device = true;
+            self.device = Some(Device {
+                name: pad.name,
+                vendor: None,
+                product: None,
+            });
+        } else {
+            self.platform_device = false;
+        }
+        own.merge(&pad.state)
+    }
+
     /// The digital buttons the person's pad changed since the last poll.
     pub(super) fn hardware_edges(&mut self, hardware: PadState) -> Vec<(Button, bool)> {
         let edges = Button::ALL
@@ -431,11 +474,15 @@ impl Game<'_> {
     }
 
     fn pad_context(&self) -> Context {
+        let screen = self.key_screen();
         Context {
-            screen: self.key_screen(),
+            screen,
+            inventory: matches!(self.screen, Screen::Inventory | Screen::Creative),
             focus_navigation: self.pad_navigation_mode(),
             focused: self.focused,
-            osk: self.pad_keyboard_captures(),
+            // A server close can leave the old screen's keyboard up until pad_menu_frame.
+            // Its cleanup must not cancel the inventory handoff again on the next poll.
+            osk: self.pad_keyboard_captures() && self.pad.menu.osk_screen == screen,
             dialog: self.dialog_open() || self.code_of_conduct.is_some(),
             enabled: self.settings.controller.enabled,
         }
@@ -448,10 +495,7 @@ impl Game<'_> {
         self.pad_source_lost(event_loop);
         let context = self.pad_context();
         if let Some(old) = self.pad.context.filter(|old| *old != context) {
-            if old.screen != context.screen {
-                self.pad_remember_focus(old.screen);
-            }
-            self.pad_cancel_inputs(event_loop);
+            self.pad_change_context(event_loop, old, context);
         }
         self.pad.context = Some(context);
         // A registered input source drives in the pad modules' place: they read no pad and act on
@@ -487,7 +531,7 @@ impl Game<'_> {
             // Controllers off and touch in charge: no pad is read.
             _ if !self.settings.controller.enabled => None,
             Some(state) => Some(state),
-            None => Some(self.pad.read()),
+            None => Some(self.pad.read_with_platform()),
         };
         // With a tap that began and ended since the last poll. One from a time the pad wasn't
         // read is none.
@@ -562,10 +606,8 @@ impl Game<'_> {
         .into_iter()
         .enumerate()
         {
-            if !self.pad_stick_held(i, *stick, deadzone) {
-                self.pad.blocked_sticks[i] = false;
-            }
-            if self.pad.blocked_sticks[i] || !self.pad_focused() {
+            let held = self.pad_stick_held(i, *stick, deadzone);
+            if self.pad.blocked_sticks[i].blocks(*stick, held) || !self.pad_focused() {
                 *stick = [0.0; 2];
                 self.pad.peaks[i] = [0.0; 2];
             }
@@ -613,10 +655,7 @@ impl Game<'_> {
             }
             let context = self.pad_context();
             if let Some(old) = self.pad.context.filter(|old| *old != context) {
-                if old.screen != context.screen {
-                    self.pad_remember_focus(old.screen);
-                }
-                self.pad_cancel_inputs(event_loop);
+                self.pad_change_context(event_loop, old, context);
                 self.pad.context = Some(context);
                 break;
             }
@@ -652,6 +691,29 @@ impl Game<'_> {
         hook_active && axes != [0.0; 2]
     }
 
+    fn pad_change_context(&mut self, event_loop: &dyn EventLoopCtl, old: Context, new: Context) {
+        if old.screen != new.screen {
+            self.pad_remember_focus(old.screen);
+        }
+        // A quick open and close can carry the same hold across both changes.
+        let left = match self.pad.blocked_sticks[0] {
+            StickBlock::Screen(axes) => axes,
+            _ => self.pad.state.left,
+        };
+        // Walking and inventory pointing share the left stick. Keep the old
+        // tilt suppressed, but let a new direction drive the new screen.
+        let handoff = old.inventory != new.inventory
+            && old.focused == new.focused
+            && old.enabled
+            && new.enabled
+            && !self.pad_radial_captures()
+            && self.pad_stick_held(0, left, self.settings.controller.move_deadzone);
+        self.pad_cancel_inputs(event_loop);
+        if handoff {
+            self.pad.blocked_sticks[0] = StickBlock::Screen(left);
+        }
+    }
+
     /// End held actions and captures before another context receives input.
     fn pad_cancel_inputs(&mut self, event_loop: &dyn EventLoopCtl) {
         // Before the releases below: a cancelled press must not click, a cancelled trigger
@@ -674,7 +736,9 @@ impl Game<'_> {
             ),
         ];
         for (blocked, held) in self.pad.blocked_sticks.iter_mut().zip(held_sticks) {
-            *blocked |= held;
+            if held || matches!(blocked, StickBlock::Screen(_)) {
+                *blocked = StickBlock::UntilNeutral;
+            }
         }
         self.pad.state.left = [0.0; 2];
         self.pad.state.right = [0.0; 2];
@@ -686,6 +750,11 @@ impl Game<'_> {
         // A short tap may already be up in Edges but still await its simulation tick.
         for button in Button::ALL {
             for action in std::mem::take(&mut self.pad.actions[button as usize]) {
+                // A finger on the same touch button still holds it.
+                #[cfg(target_os = "ios")]
+                if self.touch_holds(action) {
+                    continue;
+                }
                 if let Err(e) = self.pad_action(action, false) {
                     log::warn!("Horizon: releasing controller action {action}: {e}");
                 }
@@ -788,6 +857,11 @@ impl Game<'_> {
             std::mem::take(&mut self.pad.actions[button as usize])
         };
         for action in actions {
+            // A finger on the same touch button still holds it.
+            #[cfg(target_os = "ios")]
+            if !down && self.touch_holds(action) {
+                continue;
+            }
             self.pad_action(action, down)?;
         }
         Ok(())
@@ -987,12 +1061,20 @@ impl Game<'_> {
     }
 
     fn pad_move_axes(&self) -> Option<[f32; 2]> {
-        let settings = &self.settings.controller;
-        if (!settings.enabled && !self.touch_play_active())
-            || self.pad_in_menu()
+        if self.pad_in_menu()
             || !self.pad_focused()
             || (self.pad_radial_captures() && self.pad_radial_selects(0))
         {
+            return None;
+        }
+        // The touch joystick is a stick too, whether or not controllers are on.
+        #[cfg(target_os = "ios")]
+        if let Some(axes) = self.touch_axes() {
+            return Some(axes);
+        }
+        // Android play touch merges its axes into `pad.state` (part 11a), so
+        // they read here even with controllers off.
+        if !self.settings.controller.enabled && !self.touch_play_active() {
             return None;
         }
         Some(self.pad.state.left)

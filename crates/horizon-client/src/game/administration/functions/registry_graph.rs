@@ -13,7 +13,7 @@ use horizon_client::{
     mod_content::VANILLA_ENTRIES,
 };
 use horizon_client_core::identifier::parse_identifier;
-use horizon_world::conditions::LoadConditions;
+use horizon_world::conditions::{ItemFacts, LoadConditions};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -199,9 +199,18 @@ pub(super) struct ModData<'a> {
     pub source: &'a ResourceSource,
     /// The folder of vanilla's own files, for one a mod's invalid file replaces.
     pub root: &'a std::path::Path,
+    /// The stack's items, which an advancement's load conditions may ask about.
+    pub items: Option<&'a dyn ItemFacts>,
 }
 
 impl ModData<'_> {
+    /// Whether `value` loads. Each kind's own loader judges it the same way: of these, only
+    /// the advancements' (`Tree::load_with`) knows the items.
+    fn allows(&self, conditions: &LoadConditions, key: &Key, value: &Value) -> bool {
+        let items = (self.items).filter(|_| key.registry == Registry::Advancement);
+        conditions.allows_id_with_items(value, key.registry.directory(), &key.id, items)
+    }
+
     fn owner(&self, pack: &DataPack, path: &str) -> Option<String> {
         (pack.id == "vanilla" && self.source.contains(path))
             .then(|| self.source.owner_of(path).unwrap_or("(unknown)").to_owned())
@@ -500,7 +509,7 @@ pub(super) fn check(
     // uncover a hidden declaration (including an earlier read error).
     graph
         .values
-        .retain(|key, value| conditions.allows_id(value, key.registry.directory(), &key.id));
+        .retain(|key, value| mod_data.allows(conditions, key, value));
     for (id, error) in refused {
         let key = Key::element(Registry::Slots, id.clone());
         graph.values.remove(&key);
@@ -626,7 +635,7 @@ impl Graph {
             self.errors.remove(key);
             self.values.remove(key);
             let directory = key.registry.directory();
-            let allowed = |value: &Value| conditions.allows_id(value, directory, &key.id);
+            let allowed = |value: &Value| mod_data.allows(conditions, key, value);
             // A mod's own pack gives way to what it replaced. The content mods' data is one
             // layer with vanilla's, so only vanilla's own file is under it.
             self.from.remove(key);
@@ -862,13 +871,16 @@ impl Graph {
                 &graph,
                 root,
                 &root.path(),
-                &mut BTreeSet::new(),
+                &mut BTreeMap::new(),
                 &mut acyclic,
                 &mut errors,
-                &mut |key, active| {
+                &mut |key, active, start| {
                     // One of the mods' files in the loop has to go: the one that closes it, if
                     // any, and a tag, which vanilla and other mods share, only for want of another.
-                    let files = std::iter::once(key).chain(active);
+                    let members = active
+                        .iter()
+                        .filter_map(|(key, depth)| (*depth >= start).then_some(key));
+                    let files = std::iter::once(key).chain(members);
                     let key = files
                         .filter(|key| {
                             self.mods.contains_key(key)
@@ -900,23 +912,23 @@ fn walk(
     graph: &BTreeMap<Key, Vec<Edge>>,
     key: &Key,
     path: &str,
-    active: &mut BTreeSet<Key>,
+    active: &mut BTreeMap<Key, usize>,
     acyclic: &mut BTreeSet<Key>,
     errors: &mut Vec<String>,
-    closes_loop: &mut impl FnMut(&Key, &BTreeSet<Key>),
+    closes_loop: &mut impl FnMut(&Key, &BTreeMap<Key, usize>, usize),
 ) {
     if acyclic.contains(key) {
         return;
     }
-    active.insert(key.clone());
+    active.insert(key.clone(), active.len());
     let before = errors.len();
     for edge in &graph[key] {
         if !edge.follow {
             continue;
         }
         let here = format!("{path}{}", edge.path);
-        if active.contains(&edge.target) {
-            closes_loop(key, active);
+        if let Some(&start) = active.get(&edge.target) {
+            closes_loop(key, active, start);
             errors.push(format!(
                 "Found loot table element validation problem in {here}: {} of type minecraft:{} is recursively called",
                 edge.target.display_id(), edge.target.registry.directory(),

@@ -763,6 +763,12 @@ impl Game<'_> {
         self.entity_tree_may_travel(id, to, cause, &mut Vec::new())
     }
 
+    /// Whether a mod hears of an entity about to change level.
+    pub(super) fn native_hears_travel(&self) -> bool {
+        self.native_authoritative()
+            && mod_api::__private::listened(mod_api::HookId::EntityTravelToDimension)
+    }
+
     fn entity_tree_may_travel(
         &mut self,
         id: u32,
@@ -770,9 +776,7 @@ impl Game<'_> {
         cause: TravelCause,
         visited: &mut Vec<u32>,
     ) -> bool {
-        if !self.native_authoritative()
-            || !mod_api::__private::listened(mod_api::HookId::EntityTravelToDimension)
-        {
+        if !self.native_hears_travel() {
             return true;
         }
         let Some(epoch) = self.native_lifecycle.epoch() else {
@@ -2826,6 +2830,34 @@ mod tests {
                 assert!(game.carts.iter().all(|c| c.id != root));
             });
         }
+    }
+
+    /// `Entity.teleportCrossDimension` copies a mob with its anger, so it goes
+    /// on with the player it fought before the trip.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_that_travels_keeps_the_player_it_fights() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            super::super::native_player_death::tests::add_guest(game);
+            let tag = horizon_core::nbt::parse_snbt(
+                r#"{id:"minecraft:iron_golem",UUID:[I;707,0,0,1],Pos:[1.0d,80.0d,2.0d],NoAI:1b}"#,
+            )
+            .unwrap()
+            .0;
+            let golem = game.load_mob(tag, None).unwrap();
+            let fought = 7;
+            let players = |game: &Game| game.lan.as_ref().unwrap().mob_players.get(&golem).copied();
+            game.lan.as_mut().unwrap().mob_players.insert(golem, fought);
+            let source = game.dim;
+            game.enter_level(Dim::Nether).unwrap();
+            assert_eq!(players(game), None);
+            game.arrive_vehicle(source, golem, Vec3::new(32.0, 90.0, 48.0), 0.0);
+            assert!(game.entity(golem).is_some());
+            assert_eq!(players(game), Some(fought));
+            game.enter_level(source).unwrap();
+            assert_eq!(players(game), None);
+        });
     }
 
     #[test]

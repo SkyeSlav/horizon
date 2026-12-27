@@ -116,7 +116,7 @@ impl Game<'_> {
         self.touch_play.controls.viewport(size[0], size[1]);
     }
 
-    fn touch_surface(&self) -> [u32; 2] {
+    fn play_touch_surface(&self) -> [u32; 2] {
         self.renderer
             .as_ref()
             .map_or([1280, 720], |r| [r.config.width, r.config.height])
@@ -131,7 +131,7 @@ impl Game<'_> {
         if !self.touch_play_active() {
             return;
         }
-        let size = self.touch_surface();
+        let size = self.play_touch_surface();
         self.touch_refresh(size);
         let point = [
             (touch.location.x / f64::from(size[0].max(1))) as f32,
@@ -190,7 +190,7 @@ impl Game<'_> {
             self.touch_clear();
             return PadState::default();
         }
-        let size = self.touch_surface();
+        let size = self.play_touch_surface();
         self.touch_refresh(size);
         self.touch_sync_flags();
         let state = self.touch_play.controls.poll_state();
