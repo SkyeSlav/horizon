@@ -53,8 +53,12 @@ pub(super) struct MenuTouch {
     two_since: Option<Instant>,
     two_start_mid: (f32, f32),
     two_travel: f32,
-    /// The primary finger moved before the second landed: a drag that a
-    /// second finger interrupted is never a two-finger tap.
+    /// Where the primary finger landed, so its displacement before the
+    /// second finger can be measured against the tap slop.
+    primary_start: (f32, f32),
+    /// The primary finger moved beyond the tap slop before the second
+    /// landed: a drag that a second finger interrupted is never a
+    /// two-finger tap, but jitter inside the slop still is.
     primary_moved: bool,
     two_tap: bool,
     wheel_rest: f32,
@@ -92,6 +96,7 @@ impl MenuTouch {
         match (self.primary, self.second) {
             (None, _) => {
                 self.primary = Some(Finger { id, at });
+                self.primary_start = at;
                 self.primary_moved = false;
                 vec![Intent::Press(at)]
             }
@@ -122,7 +127,11 @@ impl MenuTouch {
             primary.at = at;
             let second = self.second.is_some();
             if !second {
-                self.primary_moved = true;
+                let start = self.primary_start;
+                let disp = (at.0 - start.0).powi(2) + (at.1 - start.1).powi(2);
+                if disp.sqrt() >= TAP_SLOP_PX {
+                    self.primary_moved = true;
+                }
             }
             let (dx, dy) = if second {
                 (dx / 2.0, dy / 2.0)
@@ -314,8 +323,8 @@ mod tests {
         let now = Instant::now();
         touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
         assert_eq!(
-            touch.on_touch(1, TouchPhase::Moved, at(5.0, 0.0), now),
-            vec![Intent::Move(at(5.0, 0.0))]
+            touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now),
+            vec![Intent::Move(at(20.0, 0.0))]
         );
         // The second finger cancels the press into a scroll gesture; the
         // first finger's later lift clicks nothing.
@@ -324,7 +333,7 @@ mod tests {
             vec![Intent::CancelPress]
         );
         assert_eq!(
-            touch.on_touch(1, TouchPhase::Ended, at(5.0, 0.0), now),
+            touch.on_touch(1, TouchPhase::Ended, at(20.0, 0.0), now),
             Vec::new()
         );
         assert_eq!(
@@ -377,6 +386,19 @@ mod tests {
         assert_eq!(
             touch.on_touch(1, TouchPhase::Ended, at(10.0, 10.0), now),
             vec![Intent::RightClick(at(20.0, 10.0))]
+        );
+    }
+
+    #[test]
+    fn jitter_before_second_finger_is_still_a_right_click() {
+        let mut touch = MenuTouch::default();
+        let now = Instant::now();
+        touch.on_touch(1, TouchPhase::Started, at(10.0, 10.0), now);
+        touch.on_touch(1, TouchPhase::Moved, at(11.0, 10.0), now);
+        touch.on_touch(2, TouchPhase::Started, at(30.0, 10.0), now);
+        assert_eq!(
+            touch.on_touch(1, TouchPhase::Ended, at(11.0, 10.0), now),
+            vec![Intent::RightClick(at(20.5, 10.0))]
         );
     }
 
