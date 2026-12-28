@@ -707,7 +707,7 @@ mod tests {
         let later = now + Duration::from_millis(350);
         assert_eq!(
             touch.on_touch(2, TouchPhase::Started, at(30.0, 10.0), later),
-            vec![Intent::CancelPress]
+            vec![Intent::CancelPress(false)]
         );
         let end = now + Duration::from_millis(400);
         assert!(
