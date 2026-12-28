@@ -417,7 +417,13 @@ impl Game<'_> {
             );
             if self.pad_in_menu() {
                 if release || !self.reload_overlay_shown() {
+                    let overlay = self.reload_overlay_shown();
                     self.menu_touch(event_loop, touch);
+                    // The overlay gate drops the synthetic release, so let
+                    // an options slider go here or it stays dragging.
+                    if release && overlay && self.screen == Screen::Options {
+                        let _ = self.options_mouse(false, false);
+                    }
                 }
             } else {
                 // The menu closed under a finger: lift its press before

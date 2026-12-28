@@ -11,7 +11,7 @@
 //! Out of this slice: the auxiliary key grid and touch on-screen
 //! keyboard (part 9b), and the layout editor (6a/6b/11c). Play touch is
 //! part 11a, beside this in `android_touch.rs`.
-use super::Game;
+use super::{Game, Screen};
 use super::event_loop::EventLoopCtl;
 use std::time::{Duration, Instant};
 use winit::event::{Touch, TouchPhase};
@@ -53,6 +53,10 @@ pub(super) struct MenuTouch {
     two_since: Option<Instant>,
     two_start_mid: (f32, f32),
     two_travel: f32,
+    /// The primary finger moved before the second landed: a drag that a
+    /// second finger interrupted is never a two-finger tap.
+    primary_moved: bool,
+    two_tap: bool,
     wheel_rest: f32,
     /// Fingers still down after a two-finger gesture ended: ignored until
     /// they lift, so the tail of a scroll never becomes a click.
@@ -88,6 +92,7 @@ impl MenuTouch {
         match (self.primary, self.second) {
             (None, _) => {
                 self.primary = Some(Finger { id, at });
+                self.primary_moved = false;
                 vec![Intent::Press(at)]
             }
             (Some(_), None) => {
@@ -98,6 +103,7 @@ impl MenuTouch {
                 self.two_start_mid = midpoint(self.primary.unwrap().at, at);
                 self.two_travel = 0.0;
                 self.wheel_rest = 0.0;
+                self.two_tap = !self.primary_moved;
                 vec![Intent::CancelPress]
             }
             (Some(_), Some(_)) => {
@@ -111,28 +117,38 @@ impl MenuTouch {
         if let Some(primary) = &mut self.primary
             && primary.id == id
         {
+            let dx = at.0 - primary.at.0;
             let dy = at.1 - primary.at.1;
             primary.at = at;
-            let dy = if self.second.is_some() { dy / 2.0 } else { dy };
-            return self.dragged(dy, at);
+            let second = self.second.is_some();
+            if !second {
+                self.primary_moved = true;
+            }
+            let (dx, dy) = if second {
+                (dx / 2.0, dy / 2.0)
+            } else {
+                (dx, dy)
+            };
+            return self.dragged(dx, dy, at);
         }
         if let Some(second) = &mut self.second
             && second.id == id
         {
+            let dx = at.0 - second.at.0;
             let dy = at.1 - second.at.1;
             second.at = at;
-            return self.dragged(dy / 2.0, at);
+            return self.dragged(dx / 2.0, dy / 2.0, at);
         }
         Vec::new()
     }
 
-    /// One finger of the gesture moved `dy` GUI pixels (halved for the
+    /// One finger of the gesture moved `(dx, dy)` GUI pixels (halved for the
     /// second finger, so the midpoint's travel is what counts).
-    fn dragged(&mut self, dy: f32, at: (f32, f32)) -> Vec<Intent> {
+    fn dragged(&mut self, dx: f32, dy: f32, at: (f32, f32)) -> Vec<Intent> {
         if self.second.is_none() {
             return vec![Intent::Move(at)];
         }
-        self.two_travel += dy.abs();
+        self.two_travel += (dx * dx + dy * dy).sqrt();
         // Finger drags down, the list follows: wheel up.
         self.wheel_rest += dy / WHEEL_LINE_PX;
         let lines = self.wheel_rest.trunc();
@@ -167,6 +183,7 @@ impl MenuTouch {
         // down is dead until it lifts.
         let mid = midpoint(self.primary.unwrap().at, self.second.unwrap().at);
         let tap = clean
+            && self.two_tap
             && self.two_travel < TAP_SLOP_PX
             && self
                 .two_since
@@ -247,10 +264,15 @@ impl Game<'_> {
                     self.touch_menu.press_active = false;
                 }
                 Intent::Release(at) => {
+                    self.touch_menu.press_active = true;
                     self.pad_pointer_to(event_loop, at);
+                    self.touch_menu.press_active = false;
                     self.pad_pointer_button(event_loop, false, false);
                 }
                 Intent::CancelPress => {
+                    if matches!(self.screen, Screen::Inventory | Screen::Creative) {
+                        self.reset_inventory_clicks();
+                    }
                     self.pad_pointer_button(event_loop, false, false);
                 }
                 Intent::Wheel(lines) => self.pad_wheel(event_loop, 0.0, lines),
@@ -329,6 +351,20 @@ mod tests {
         assert_eq!(
             touch.on_touch(2, TouchPhase::Moved, at(0.0, 176.0), now),
             vec![Intent::Wheel(1.0)]
+        );
+    }
+
+    #[test]
+    fn horizontal_two_finger_swipe_is_not_a_right_click() {
+        let mut touch = MenuTouch::default();
+        let now = Instant::now();
+        touch.on_touch(1, TouchPhase::Started, at(0.0, 100.0), now);
+        touch.on_touch(2, TouchPhase::Started, at(0.0, 140.0), now);
+        touch.on_touch(1, TouchPhase::Moved, at(100.0, 100.0), now);
+        touch.on_touch(2, TouchPhase::Moved, at(100.0, 140.0), now);
+        assert_eq!(
+            touch.on_touch(1, TouchPhase::Ended, at(100.0, 100.0), now),
+            Vec::new()
         );
     }
 
