@@ -432,10 +432,11 @@ impl Game<'_> {
                 && !game.debug_keys.modifier_down
             {
                 game.toggle_fullscreen();
-            } else if game.screenshot_shortcut(key, false) {
-            } else if game.debug_key(key, horizon_client::debug_keys::KeyAction::Press) {
-            } else if game.screen_key_pressed(key, false) {
-            } else if !game.key_focus_key(event_loop, key) {
+            } else if !game.screenshot_shortcut(key, false)
+                && !game.debug_key(key, horizon_client::debug_keys::KeyAction::Press)
+                && !game.screen_key_pressed(key, false)
+                && !game.key_focus_key(event_loop, key)
+            {
                 let _ = game.key_pressed(key, key);
             }
             game.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
