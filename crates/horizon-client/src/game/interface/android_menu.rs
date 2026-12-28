@@ -744,12 +744,14 @@ mod tests {
 
     #[test]
     fn clear_reports_a_held_right_press_once() {
-        let mut touch = MenuTouch::default();
-        touch.press_right = true;
-        touch.primary = Some(Finger {
-            id: 1,
-            at: (0.0, 0.0),
-        });
+        let mut touch = MenuTouch {
+            press_right: true,
+            primary: Some(Finger {
+                id: 1,
+                at: (0.0, 0.0),
+            }),
+            ..Default::default()
+        };
         assert_eq!(touch.clear(), vec![Intent::CancelPress(true)]);
         assert_eq!(touch.clear(), Vec::new());
     }
