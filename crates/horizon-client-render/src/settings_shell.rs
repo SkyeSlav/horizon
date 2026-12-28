@@ -1734,6 +1734,9 @@ pub(crate) trait Hosted {
     /// The clicks until it is set back are a controller's Left or Right: on a choice they step
     /// it, as the arrow keys do, rather than press it.
     fn clicks_step(&mut self, on: bool);
+    /// The clicks until it is set back are a touch press: slider presses grab
+    /// without the value jumping to the finger.
+    fn touch_relative_drag(&mut self, on: bool);
     /// `waiting`: the binding the host waits on.
     fn discard_draw(&mut self);
     fn draw_background(
@@ -2995,6 +2998,9 @@ impl<S: Screen + Default> Hosted for Shell<S> {
     }
     fn clicks_step(&mut self, on: bool) {
         self.clicks_step = on;
+    }
+    fn touch_relative_drag(&mut self, on: bool) {
+        self.touch_relative_drag = on;
     }
     fn release(&mut self) -> Option<Vec<Output>> {
         self.scroll.release();

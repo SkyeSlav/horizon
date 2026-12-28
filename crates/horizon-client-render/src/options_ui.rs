@@ -3677,7 +3677,7 @@ impl OptionsUi {
             self.framebuffer = framebuffer;
             self.shell_framebuffers();
             let outputs = self.shell_mut().map_or_else(Vec::new, |shell| {
-                shell.touch_relative_drag = touch_relative;
+                shell.touch_relative_drag(touch_relative);
                 shell.click(s, (x, y), size, drag, right, shift)
             });
             return self.shell_events(s, outputs);
