@@ -1493,5 +1493,9 @@
   "horizon.touch.editor.hide": "Hide / show",
   "horizon.touch.editor.delete": "Delete",
   "horizon.touch.editor.scheme": "Scheme",
-  "horizon.touch.editor.hidden": "hidden"
+  "horizon.touch.editor.hidden": "hidden",
+  "horizon.touch.editor.add": "Add button",
+  "horizon.touch.editor.key": "Key",
+  "horizon.touch.editor.cap": "Button limit reached (32)",
+  "horizon.touch.editor.unassigned": "Unassigned"
 }
