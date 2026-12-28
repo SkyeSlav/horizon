@@ -557,6 +557,10 @@ impl Game<'_> {
                 self.pvp.editor = None;
                 self.settings.save(&Self::options_path());
             }
+            Screen::TouchEditor => {
+                self.touch_editor_state = None;
+                self.save_touch_settings();
+            }
             Screen::Playing
             | Screen::Chat
             | Screen::Dead

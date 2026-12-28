@@ -1480,5 +1480,18 @@
   "Crashed (skipped)": "Crashed (skipped)",
   "Timed out (skipped)": "Timed out (skipped)",
   "Interrupted (skipped)": "Interrupted (skipped)",
-  "Unavailable or incomplete": "Unavailable or incomplete"
+  "Unavailable or incomplete": "Unavailable or incomplete",
+  "horizon.touch.editor": "Touch controls",
+  "horizon.touch.editor.tooltip": "Move the touch controls: drag them anywhere, resize and fade them, hide or restore them, per control scheme.",
+  "horizon.touch.editor.hint": "Drag controls",
+  "horizon.touch.editor.prev": "Prev",
+  "horizon.touch.editor.next": "Next",
+  "horizon.touch.editor.smaller": "Smaller",
+  "horizon.touch.editor.bigger": "Bigger",
+  "horizon.touch.editor.fainter": "Fainter",
+  "horizon.touch.editor.brighter": "Brighter",
+  "horizon.touch.editor.hide": "Hide / show",
+  "horizon.touch.editor.delete": "Delete",
+  "horizon.touch.editor.scheme": "Scheme",
+  "horizon.touch.editor.hidden": "hidden"
 }

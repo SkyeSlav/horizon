@@ -295,6 +295,8 @@ enum Screen {
     Mod,
     /// PvP & HUD's widget editor (game/interface/hud_editor.rs).
     HudEditor,
+    /// The touch layout editor (game/interface/touch_editor.rs).
+    TouchEditor,
 }
 impl Screen {
     /// The id native mods see for this screen (`ScreenView.id`, the
@@ -326,6 +328,7 @@ impl Screen {
             Screen::DebugOptions => "debug_options",
             Screen::Mod => "mod",
             Screen::HudEditor => "hud_editor",
+            Screen::TouchEditor => "touch_editor",
         }
     }
 }
@@ -1523,6 +1526,8 @@ struct Game<'a> {
     touch_play: android_touch::PlayTouch,
     /// Menu touch gesture state (Android touch input, parts 9a/11b).
     touch_menu: android_menu::MenuTouch,
+    /// The touch layout editor canvas (parts 6a+11c), while it is open.
+    touch_editor_state: Option<touch_editor::TouchEditor>,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -11013,6 +11018,9 @@ impl Game<'_> {
                         if self.screen == Screen::HudEditor {
                             self.hud_editor_drag();
                         }
+                        if self.screen == Screen::TouchEditor {
+                            self.touch_editor_drag();
+                        }
                         if self.screen == Screen::WorldOptions {
                             self.world_options_drag();
                         }
@@ -11201,6 +11209,9 @@ impl Game<'_> {
                     }
                     if self.screen == Screen::HudEditor && d != 0.0 {
                         self.hud_editor_scroll(f64::from(d));
+                    }
+                    if self.screen == Screen::TouchEditor && d != 0.0 {
+                        self.touch_editor_scroll(f64::from(d));
                     }
                     if self.screen == Screen::Advancements {
                         self.advancements_scroll(scaled(raw_x) as f32, d);
@@ -11482,6 +11493,15 @@ impl Game<'_> {
                         }
                         Screen::HudEditor if button == MouseButton::Left => {
                             self.hud_editor_release()
+                        }
+                        Screen::TouchEditor
+                            if pressed
+                                && matches!(button, MouseButton::Left | MouseButton::Right) =>
+                        {
+                            self.touch_editor_press(button == MouseButton::Right)
+                        }
+                        Screen::TouchEditor if button == MouseButton::Left => {
+                            self.touch_editor_release()
                         }
                         Screen::ConfirmLink if pressed && button == MouseButton::Left => {
                             self.confirm_link_click()
@@ -12494,6 +12514,7 @@ impl<'a> Game<'a> {
             pad: Default::default(),
             touch_play: Default::default(),
             touch_menu: Default::default(),
+            touch_editor_state: None,
             input_source: play_input::input_source(role),
             frames: 0,
             framerate_limit_answer: None,
