@@ -1519,6 +1519,9 @@ impl Game<'_> {
             .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.05));
         self.pad.menu.last_poll = Some(now);
         self.key_focus_frame();
+        // A screen change releases aux latches (a held F3 included) without
+        // waiting for another menu touch to arrive.
+        self.touch_menu_screen_changed();
         // A touch-opened on-screen keyboard (part 9b) also keeps the menu
         // state alive without a controller, or it would close itself here.
         let in_menu = self.pad_in_menu()
@@ -1573,6 +1576,15 @@ impl Game<'_> {
             self.pad_take_pointer(event_loop);
         }
         if !self.pad.in_use && !self.pad.menu.keyboard {
+            // A touch-opened keyboard still owes its ownership checks:
+            // a prompt coming or going, and the screen it opened over
+            // being replaced, close or restore it exactly as they do
+            // for the pad's keyboard, instead of leaving it attached
+            // to a screen it no longer types into.
+            if self.touch_menu.osk_touch && self.pad.menu.osk.is_some() {
+                let _ = self.pad_prompt_frame(&[]);
+                self.pad_keyboard_follows_screen();
+            }
             self.pad_show_os_pointer(true);
             return;
         }

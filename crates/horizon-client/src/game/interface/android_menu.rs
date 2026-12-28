@@ -79,15 +79,20 @@ const AUX_KEYS: &[Aux] = &[
 fn aux_toggle(w: f32) -> (f32, f32, f32, f32) {
     (w - 44.0, 8.0, 36.0, 36.0)
 }
-/// One aux cell's rect, grid hanging below the toggle.
-fn aux_cell(w: f32, i: usize) -> (f32, f32, f32, f32) {
+/// One aux cell's rect, grid hanging below the toggle and shrinking its
+/// rows to fit the screen height.
+fn aux_cell(w: f32, h: f32, i: usize) -> (f32, f32, f32, f32) {
     let grid_w = AUX_COLS as f32 * AUX_CELL.0 + (AUX_COLS - 1) as f32 * AUX_GAP;
     let x0 = w - 8.0 - grid_w;
+    let rows = AUX_KEYS.len().div_ceil(AUX_COLS);
+    let avail = (h - 50.0 - 8.0).max(0.0);
+    let pitch = (AUX_CELL.1 + AUX_GAP).min(avail / rows as f32);
+    let cell_h = (pitch - AUX_GAP).max(1.0);
     (
         x0 + (i % AUX_COLS) as f32 * (AUX_CELL.0 + AUX_GAP),
-        50.0 + (i / AUX_COLS) as f32 * (AUX_CELL.1 + AUX_GAP),
+        50.0 + (i / AUX_COLS) as f32 * pitch,
         AUX_CELL.0,
-        AUX_CELL.1,
+        cell_h,
     )
 }
 fn in_rect(at: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
@@ -101,8 +106,10 @@ enum Intent {
     Press((f32, f32)),
     Release((f32, f32)),
     /// The left press is given up (a second finger landed, or the system
-    /// cancelled): release where the pointer sits, click nothing.
-    CancelPress,
+    /// cancelled): release where the pointer sits, click nothing. Carries
+    /// whether the held press is the right button, captured before any
+    /// state reset can lose it.
+    CancelPress(bool),
     Wheel(f32),
     RightClick((f32, f32)),
 }
@@ -193,7 +200,7 @@ impl MenuTouch {
                 self.two_travel = 0.0;
                 self.wheel_rest = 0.0;
                 self.two_tap = !self.primary_moved;
-                vec![Intent::CancelPress]
+                vec![Intent::CancelPress(std::mem::take(&mut self.press_right))]
             }
             (Some(_), Some(_)) => {
                 self.dead.push(id);
@@ -267,7 +274,7 @@ impl MenuTouch {
             return if clean {
                 vec![Intent::Release(at)]
             } else {
-                vec![Intent::CancelPress]
+                vec![Intent::CancelPress(std::mem::take(&mut self.press_right))]
             };
         }
         // One finger of a two-finger gesture lifted: the gesture is over.
@@ -301,9 +308,10 @@ impl MenuTouch {
     /// no held button or dead finger survives into the next screen.
     fn clear(&mut self) -> Vec<Intent> {
         let held = self.primary.is_some() && self.second.is_none();
+        let right = self.press_right;
         *self = Self::default();
         if held {
-            vec![Intent::CancelPress]
+            vec![Intent::CancelPress(right)]
         } else {
             Vec::new()
         }
@@ -331,29 +339,17 @@ impl Game<'_> {
         let at = metrics.project(touch.location).input();
         // Latches belong to one screen: a screen change lets them all go,
         // so no modifier or held F3 leaks into the next menu.
-        let screen = self.key_screen();
-        if self.touch_menu.screen != screen {
-            self.touch_menu.screen = screen;
-            self.touch_menu.aux_open = false;
-            self.touch_menu.shift_latch = false;
-            self.touch_menu.ctrl_latch = false;
-            self.touch_menu.right_latch = false;
-            if std::mem::take(&mut self.touch_menu.f3_latch) {
-                self.physical_keys.remove(&KeyCode::F3);
-                self.debug_key(
-                    KeyCode::F3,
-                    horizon_client::debug_keys::KeyAction::Release,
-                );
-            }
-        }
+        self.touch_menu_screen_changed();
         if self.pad.menu.osk.is_none() {
             self.touch_menu.osk_touch = false;
         }
-        if touch.phase == TouchPhase::Started && self.touch_aux_tap(event_loop, at, metrics.width) {
+        if touch.phase == TouchPhase::Started
+            && self.touch_aux_tap(event_loop, at, metrics.width, metrics.height)
+        {
             return;
         }
         if touch.phase == TouchPhase::Started
-            && self.touch_osk_tap(at, metrics.width, metrics.height)
+            && self.touch_osk_tap(at, metrics.width, metrics.height, metrics.scale)
         {
             return;
         }
@@ -372,7 +368,13 @@ impl Game<'_> {
     }
 
     /// A tap on the `...` toggle or an open aux cell. Whether it was ours.
-    fn touch_aux_tap(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32), w: f32) -> bool {
+    fn touch_aux_tap(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        at: (f32, f32),
+        w: f32,
+        h: f32,
+    ) -> bool {
         if in_rect(at, aux_toggle(w)) {
             self.touch_menu.aux_open = !self.touch_menu.aux_open;
             return true;
@@ -380,7 +382,7 @@ impl Game<'_> {
         if !self.touch_menu.aux_open {
             return false;
         }
-        let Some(i) = (0..AUX_KEYS.len()).find(|&i| in_rect(at, aux_cell(w, i))) else {
+        let Some(i) = (0..AUX_KEYS.len()).find(|&i| in_rect(at, aux_cell(w, h, i))) else {
             return false;
         };
         match AUX_KEYS[i] {
@@ -408,31 +410,33 @@ impl Game<'_> {
         true
     }
 
-    /// One aux key press, through the paths a keyboard press takes: the
-    /// debug keys first, the window shortcuts, menu focus navigation, then
-    /// the screen's own key table. Latched Shift/Ctrl wrap it, so Tab is
+    /// One aux key press, through the paths a keyboard press takes, in the
+    /// physical key order: the window shortcuts first (fullscreen, then the
+    /// binding-aware screenshot shortcut), the debug keys, the mod
+    /// `ScreenEvent.KeyPressed.Pre` veto, menu focus navigation, then the
+    /// screen's own key table. Latched Shift/Ctrl wrap it, so Tab is
     /// Shift+Tab and Q is Ctrl+Q. The physical key is held for the press
     /// and let go after, so `physical_keys` stays truthful.
     fn touch_aux_key(&mut self, event_loop: &dyn EventLoopCtl, key: KeyCode) {
+        // The F3+ latch owns the hold: tapping the plain F3 cell must not
+        // release it under the lit latch; F3+ itself releases.
+        if key == KeyCode::F3 && self.touch_menu.f3_latch {
+            return;
+        }
         let (shift, ctrl) = (self.touch_menu.shift_latch, self.touch_menu.ctrl_latch);
         let press = |game: &mut Self| {
             game.physical_keys.insert(key);
-            let debug = game.debug_key(key, horizon_client::debug_keys::KeyAction::Press);
-            if !debug {
-                match key {
-                    KeyCode::F1 => game.toggle_hide_gui(),
-                    KeyCode::F2 => {
-                        game.screenshot_shortcut(key, false);
-                    }
-                    KeyCode::F5 => game.cycle_camera(),
-                    KeyCode::F11 if !game.debug_keys.modifier_down => {
-                        game.toggle_fullscreen()
-                    }
-                    _ if game.key_focus_key(event_loop, key) => {}
-                    _ => {
-                        let _ = game.key_pressed(key, key);
-                    }
-                }
+            if horizon_client::keybinds::key_name(key)
+                == Some(game.settings.keys.get("key.fullscreen"))
+                && !(game.screen == Screen::Options && game.options_waiting_for_key())
+                && !game.debug_keys.modifier_down
+            {
+                game.toggle_fullscreen();
+            } else if game.screenshot_shortcut(key, false) {
+            } else if game.debug_key(key, horizon_client::debug_keys::KeyAction::Press) {
+            } else if game.screen_key_pressed(key, false) {
+            } else if !game.key_focus_key(event_loop, key) {
+                let _ = game.key_pressed(key, key);
             }
             game.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
             game.physical_keys.remove(&key);
@@ -448,16 +452,19 @@ impl Game<'_> {
     }
 
     /// A tap on the open on-screen keyboard. Whether the panel took it.
-    fn touch_osk_tap(&mut self, at: (f32, f32), w: f32, h: f32) -> bool {
+    fn touch_osk_tap(&mut self, at: (f32, f32), w: f32, h: f32, scale: f32) -> bool {
+        if self.pad.menu.osk.is_some() && self.key_screen() != self.pad.menu.osk_screen {
+            self.pad.menu.osk = None;
+            self.touch_menu.osk_touch = false;
+            return false;
+        }
+        let at_top = self.pad.menu.focus.is_some_and(|f| f.center().1 > h / 2.0)
+            || self.screen == super::Screen::Chat;
         let Some(keyboard) = self.pad.menu.osk.as_mut() else {
             return false;
         };
-        let at_top = self
-            .pad
-            .menu
-            .focus
-            .is_some_and(|f| f.center().1 > h / 2.0)
-            || self.screen == super::Screen::Chat;
+        let (density, w, h) = horizon_client::ui_theme::dp_geometry(w, h, scale);
+        let at = (at.0 * scale / density, at.1 * scale / density);
         match keyboard.tap_at(at, w, h, at_top) {
             None => false,
             Some(out) => {
@@ -477,6 +484,7 @@ impl Game<'_> {
         }
         let atlas = &self.gui.atlas;
         let w = batch.width;
+        let h = batch.height;
         let cell = |batch: &mut HudBatch, r: (f32, f32, f32, f32), label: &str, lit: bool| {
             let plate = if lit { 0xE03A_7CD5 } else { 0xD92B_2B2B };
             batch.fill(atlas, r.0, r.1, r.2, r.3, plate);
@@ -502,18 +510,37 @@ impl Game<'_> {
                     Aux::RightClick => ("Right", self.touch_menu.right_latch),
                     Aux::F3Hold => ("F3+", self.touch_menu.f3_latch),
                 };
-                cell(batch, aux_cell(w, i), label, lit);
+                cell(batch, aux_cell(w, h, i), label, lit);
             }
+        }
+    }
+
+    /// Release the touch menu's latches: another device or a screen change
+    /// takes over, so no modifier or held F3 leaks across the handover.
+    pub(super) fn release_touch_latches(&mut self) {
+        self.touch_menu.aux_open = false;
+        self.touch_menu.shift_latch = false;
+        self.touch_menu.ctrl_latch = false;
+        self.touch_menu.right_latch = false;
+        if std::mem::take(&mut self.touch_menu.f3_latch) {
+            self.physical_keys.remove(&KeyCode::F3);
+            self.debug_key(KeyCode::F3, horizon_client::debug_keys::KeyAction::Release);
+        }
+    }
+
+    /// Release the touch menu latches when the screen changes under them.
+    pub(super) fn touch_menu_screen_changed(&mut self) {
+        let screen = self.key_screen();
+        if self.touch_menu.screen != screen {
+            self.touch_menu.screen = screen;
+            self.release_touch_latches();
         }
     }
 
     /// The menu closed under a finger, or another device took over:
     /// release the held press so nothing stays clicked in play.
     pub(super) fn clear_menu_touch(&mut self, event_loop: &dyn EventLoopCtl) {
-        if self.touch_menu.f3_latch {
-            self.physical_keys.remove(&KeyCode::F3);
-            self.debug_key(KeyCode::F3, horizon_client::debug_keys::KeyAction::Release);
-        }
+        self.release_touch_latches();
         if self.touch_menu.osk_touch {
             self.pad.menu.osk = None;
         }
@@ -558,11 +585,10 @@ impl Game<'_> {
                     let right = std::mem::take(&mut self.touch_menu.press_right);
                     self.touch_with_latches(|g| g.pad_pointer_button(event_loop, right, false));
                 }
-                Intent::CancelPress => {
+                Intent::CancelPress(right) => {
                     if matches!(self.screen, Screen::Inventory | Screen::Creative) {
                         self.reset_inventory_clicks();
                     }
-                    let right = std::mem::take(&mut self.touch_menu.press_right);
                     self.pad_pointer_button(event_loop, right, false);
                 }
                 Intent::Wheel(lines) => self.pad_wheel(event_loop, 0.0, lines),
@@ -611,7 +637,7 @@ mod tests {
         // first finger's later lift clicks nothing.
         assert_eq!(
             touch.on_touch(2, TouchPhase::Started, at(0.0, 50.0), now),
-            vec![Intent::CancelPress]
+            vec![Intent::CancelPress(false)]
         );
         assert_eq!(
             touch.on_touch(1, TouchPhase::Ended, at(20.0, 0.0), now),
@@ -687,10 +713,14 @@ mod tests {
     fn aux_grid_cells_do_not_overlap_the_toggle() {
         let toggle = aux_toggle(800.0);
         for i in 0..AUX_KEYS.len() {
-            let cell = aux_cell(800.0, i);
+            let cell = aux_cell(800.0, 600.0, i);
             assert!(cell.1 >= toggle.1 + toggle.3, "cell {i} under the toggle");
             assert!(cell.0 + cell.2 <= 800.0, "cell {i} off screen");
             assert!(in_rect((cell.0 + 1.0, cell.1 + 1.0), cell));
+        }
+        for i in 0..AUX_KEYS.len() {
+            let cell = aux_cell(426.0, 240.0, i);
+            assert!(cell.1 + cell.3 <= 240.0, "cell {i} below a short screen");
         }
         // Back, Tab, Shift, Ctrl lead the grid; digits close it.
         assert!(matches!(AUX_KEYS[0], Aux::Key("Back", KeyCode::Escape)));
@@ -704,10 +734,22 @@ mod tests {
         touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
         assert_eq!(
             touch.on_touch(1, TouchPhase::Cancelled, at(0.0, 0.0), now),
-            vec![Intent::CancelPress]
+            vec![Intent::CancelPress(false)]
         );
         touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
-        assert_eq!(touch.clear(), vec![Intent::CancelPress]);
+        assert_eq!(touch.clear(), vec![Intent::CancelPress(false)]);
+        assert_eq!(touch.clear(), Vec::new());
+    }
+
+    #[test]
+    fn clear_reports_a_held_right_press_once() {
+        let mut touch = MenuTouch::default();
+        touch.press_right = true;
+        touch.primary = Some(Finger {
+            id: 1,
+            at: (0.0, 0.0),
+        });
+        assert_eq!(touch.clear(), vec![Intent::CancelPress(true)]);
         assert_eq!(touch.clear(), Vec::new());
     }
 }

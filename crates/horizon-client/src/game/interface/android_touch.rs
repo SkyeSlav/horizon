@@ -99,6 +99,9 @@ impl Game<'_> {
     /// either way.
     pub(super) fn touch_yield(&mut self) {
         self.touch_play.active = false;
+        // Menu latches die with the takeover so F3 cannot stay held in
+        // `physical_keys` or the debug modifier.
+        self.release_touch_latches();
     }
 
     /// Refresh the controls from the merged settings feed: player buttons
