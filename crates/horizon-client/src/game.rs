@@ -428,6 +428,8 @@ struct GameLevel<'w> {
     cake_probe: bool,
     cake_requested: std::cell::Cell<bool>,
     cake_answer: Option<bool>,
+    /// The stack being placed (`BlockPlaceContext.getItemInHand`), for `can_be_replaced`.
+    placed_stack: Option<ItemStack>,
     api_level: Option<mod_api::LevelRef>,
     positions: piston_carry_state::PositionState<'w>,
     border: &'w horizon_core::geometry::border::BorderGeometry,
@@ -1499,6 +1501,8 @@ struct Game<'a> {
         std::cell::RefCell<horizon_client::fast_hash::FxHashMap<u32, armor_stands::StandDraw>>,
     /// The glowing entities' silhouettes this frame (game/entities/glowing.rs).
     glowing_vertices: std::cell::RefCell<Vec<Vertex>>,
+    /// The hand's vertices a mod's pipeline shades this frame, with its slot (`shade_hand`).
+    hand_shading: Vec<(std::ops::Range<u32>, u32)>,
     /// Client mods' sounds (`play_local_sound`): those waiting for the next audio update
     /// (`tick_sound_engine`), the stops and fades asked of them, and their handles.
     mod_sounds: native_local_sounds::ModSounds,
@@ -2166,6 +2170,8 @@ struct Game<'a> {
     mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), (u32, i64)>,
     /// Where item entities are, while the block entities tick (hoppers).
     item_columns: Option<machines::ItemColumns>,
+    /// The vehicle and item lists as the block entity pass in progress last looked at them.
+    pass_stamps: Option<block_entity_ticks::PassStamps>,
     /// The item columns for one pass of the players' pickups
     /// (`tick_guests`), rebuilt after any write to the items (a pickup, a
     /// command, an explosion): see `item_columns`.
@@ -3467,6 +3473,20 @@ impl Game<'_> {
     ) -> R {
         self.with_level_players(false, f)
     }
+    /// `with_level` for a placement from `stack`, which the mod blocks asked whether they may be
+    /// replaced (`can_be_replaced`) then see. It is copied only when one of them listens.
+    pub(super) fn with_placed_stack<R>(
+        &mut self,
+        stack: &ItemStack,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
+        let placed = mod_api::__private::has_part_hook(mod_api::HookId::CanBeReplaced)
+            .then(|| stack.clone());
+        self.with_level(|behaviours, level, ticks| {
+            level.placed_stack = placed;
+            f(behaviours, level, ticks)
+        })
+    }
     /// Read-only `GameLevel` view for dry-run queries (such as `LevelRef::state_for_placement`):
     /// shares `GameLevel` construction with [`with_level`](Self::with_level), but skips entity/trigger/
     /// container snapshots and `ensure_stateful_entity_table`, passes `&GameLevel` and `&Ticks` shared,
@@ -3690,6 +3710,7 @@ impl Game<'_> {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
             cake_answer: None,
+            placed_stack: None,
             api_level: self.level(self.dim.id()),
             command_block_transition: None,
             positions: piston_carry_state::PositionState {
@@ -6851,7 +6872,7 @@ impl Game<'_> {
                 "minecraft:the_end",
             ]
             .into_iter()
-            .chain(shapes.extra.iter().map(|level| level.id))
+            .chain(self.level_shapes.extra().iter().map(|level| level.id))
             {
                 if let Ok(key) = horizon_core::LevelKey::parse(id) {
                     tables.bound.publish_level(key);
@@ -7136,6 +7157,7 @@ impl Game<'_> {
         // worldgen bundle) alive; the empty generator lets them go (#19332).
         self.forget_streaming_terrain();
         self.world = Game::world_for_mods(self.res.facts().air, 0);
+        self.level_shapes = Default::default();
         self.player = None;
         self.native_camera_frame = None;
         // `LocalPlayer`'s constructor: `KeyMapping.resetToggleKeys`, so a sneak or sprint toggled
@@ -9942,6 +9964,7 @@ impl Game<'_> {
         self.custom_sky_frame([camera.x, camera.y, camera.z], &sky, (rain, thunder), title);
         pr.lap("pr_celestial");
         let (mut hand, hand_items) = if title || self.scoping() {
+            self.hand_shading.clear();
             Default::default()
         } else {
             self.hand_geometry(camera_alpha)
@@ -10053,7 +10076,8 @@ impl Game<'_> {
         let entity_motion_posed = std::mem::take(self.entity_motion_posed.get_mut());
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
-        let skin = std::mem::take(self.skin_frame.get_mut());
+        let mut skin = std::mem::take(self.skin_frame.get_mut());
+        skin.separate_cutouts();
         let outline_radius = self.ask_outline_radius(&glowing, skin.outline_vertices);
         let shader_game_time =
             horizon_client::gfx::shader_game_time(self.world.game_time, alpha as f32);
@@ -10244,6 +10268,7 @@ impl Game<'_> {
                 renderer.stage_block_instances(&mut self.block_instances.borrow_mut());
                 renderer.stage_particle_quads(&mut self.particle_quads);
                 renderer.set_outline_radius(outline_radius);
+                renderer.set_hand_shading(&self.hand_shading);
                 consume(renderer, &frame)
             }
             None => Err("renderer".into()),
@@ -10271,7 +10296,6 @@ impl Game<'_> {
         *self.entity_motion_posed.get_mut() = entity_motion_posed;
         *self.glowing_vertices.get_mut() = glowing;
         *self.shadow_only_vertices.get_mut() = shadow_only;
-        let mut skin = skin;
         // The renderer took the new models when its store grew by them; otherwise they stay
         // pending, or the stores restart (`SkinModels::begin`).
         if self
@@ -12477,6 +12501,7 @@ impl<'a> Game<'a> {
             distant_entities: Default::default(),
             stand_draws: Default::default(),
             glowing_vertices: Default::default(),
+            hand_shading: Default::default(),
             mod_sounds: Default::default(),
             mod_clear_particles: Default::default(),
             pack_ids: None,
@@ -12822,6 +12847,7 @@ impl<'a> Game<'a> {
             mod_screen: None,
             mod_container_viewers: HashMap::new(),
             item_columns: None,
+            pass_stamps: None,
             pickup_columns: None,
             pass_mobs: None,
             geyser_early_launches: Vec::new(),
