@@ -38,6 +38,9 @@ const TAP_SLOP_PX: f32 = 12.0;
 /// stays lit until tapped again or the screen changes; the rest press once.
 #[derive(Clone, Copy, PartialEq)]
 enum Aux {
+    /// An action caption, resolved through the game translations.
+    Back,
+    /// A physical key legend, drawn as written.
     Key(&'static str, KeyCode),
     Shift,
     Ctrl,
@@ -48,7 +51,7 @@ const AUX_COLS: usize = 4;
 const AUX_CELL: (f32, f32) = (64.0, 36.0);
 const AUX_GAP: f32 = 6.0;
 const AUX_KEYS: &[Aux] = &[
-    Aux::Key("Back", KeyCode::Escape),
+    Aux::Back,
     Aux::Key("Tab", KeyCode::Tab),
     Aux::Shift,
     Aux::Ctrl,
@@ -96,6 +99,24 @@ fn aux_cell(w: f32, h: f32, i: usize) -> (f32, f32, f32, f32) {
 }
 fn in_rect(at: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
     at.0 >= r.0 && at.0 < r.0 + r.2 && at.1 >= r.1 && at.1 < r.1 + r.3
+}
+
+/// The caption one aux cell draws: action captions resolve through the
+/// game translations, physical key legends stay as written.
+fn aux_caption(aux: Aux) -> std::borrow::Cow<'static, str> {
+    match aux {
+        Aux::Back => horizon_client::lang::get("gui.back").into(),
+        Aux::RightClick => horizon_client::lang::get("key.mouse.right").into(),
+        Aux::Key(label, _) => label.into(),
+        Aux::Shift => "Shift".into(),
+        Aux::Ctrl => "Ctrl".into(),
+        Aux::F3Hold => "F3+".into(),
+    }
+}
+/// A caption wider than its cell shrinks to fit, with 4 GUI pixels of
+/// padding on each side; a caption that fits draws at full size.
+fn aux_label_scale(text_w: f32, cell_w: f32) -> f32 {
+    ((cell_w - 8.0) / text_w).min(1.0)
 }
 
 /// What one touch event asks the virtual mouse to do.
@@ -404,7 +425,7 @@ impl Game<'_> {
                     );
                 }
             }
-            Aux::Key(_, KeyCode::Escape) => {
+            Aux::Back => {
                 let _ = self.pad_back();
             }
             Aux::Key(_, key) => self.touch_aux_key(event_loop, key),
@@ -494,26 +515,28 @@ impl Game<'_> {
             batch.fill(atlas, r.0, r.1, r.2, 1.0, 0xFF8B_8B8B);
             batch.fill(atlas, r.0, r.1 + r.3 - 1.0, r.2, 1.0, 0xFF00_0000);
             let tw = HudBatch::text_width(atlas, label);
-            batch.text(
+            let scale = aux_label_scale(tw, r.2);
+            batch.text_styled_scaled(
                 atlas,
-                label,
-                r.0 + ((r.2 - tw) / 2.0).round(),
-                r.1 + (r.3 - 9.0) / 2.0,
+                &horizon_client::text::Text::literal(label),
+                r.0 + (r.2 - tw * scale) / 2.0,
+                r.1 + (r.3 - 9.0 * scale) / 2.0,
                 u32::MAX,
                 true,
+                scale,
             );
         };
         cell(batch, aux_toggle(w), "...", self.touch_menu.aux_open);
         if self.touch_menu.aux_open {
             for (i, aux) in AUX_KEYS.iter().enumerate() {
-                let (label, lit) = match aux {
-                    Aux::Key(label, _) => (*label, false),
-                    Aux::Shift => ("Shift", self.touch_menu.shift_latch),
-                    Aux::Ctrl => ("Ctrl", self.touch_menu.ctrl_latch),
-                    Aux::RightClick => ("Right", self.touch_menu.right_latch),
-                    Aux::F3Hold => ("F3+", self.touch_menu.f3_latch),
+                let lit = match aux {
+                    Aux::Shift => self.touch_menu.shift_latch,
+                    Aux::Ctrl => self.touch_menu.ctrl_latch,
+                    Aux::RightClick => self.touch_menu.right_latch,
+                    Aux::F3Hold => self.touch_menu.f3_latch,
+                    Aux::Back | Aux::Key(_, _) => false,
                 };
-                cell(batch, aux_cell(w, h, i), label, lit);
+                cell(batch, aux_cell(w, h, i), &aux_caption(*aux), lit);
             }
         }
     }
@@ -768,8 +791,21 @@ mod tests {
             assert!(cell.1 + cell.3 <= 240.0, "cell {i} below a short screen");
         }
         // Back, Tab, Shift, Ctrl lead the grid; digits close it.
-        assert!(matches!(AUX_KEYS[0], Aux::Key("Back", KeyCode::Escape)));
+        assert!(matches!(AUX_KEYS[0], Aux::Back));
         assert!(matches!(AUX_KEYS[23], Aux::Key("0", KeyCode::Digit0)));
+    }
+
+    #[test]
+    fn aux_action_captions_resolve_through_translations() {
+        assert_eq!(aux_caption(Aux::Back), horizon_client::lang::get("gui.back"));
+        assert_eq!(
+            aux_caption(Aux::RightClick),
+            horizon_client::lang::get("key.mouse.right")
+        );
+        assert_eq!(aux_caption(Aux::Key("Tab", KeyCode::Tab)), "Tab");
+        // A long caption shrinks inside its cell; a short one stays full size.
+        assert!(120.0 * aux_label_scale(120.0, AUX_CELL.0) <= AUX_CELL.0 - 8.0);
+        assert_eq!(aux_label_scale(20.0, AUX_CELL.0), 1.0);
     }
 
     #[test]
