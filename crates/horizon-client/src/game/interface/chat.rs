@@ -825,6 +825,7 @@ impl Game<'_> {
     /// A key that is no edit shortcut: from the window, or only a code (the
     /// control socket, a controller's on-screen keyboard).
     pub(super) fn chat_key_code(&mut self, key: KeyCode, text: Option<&str>) {
+        self.hud_throttle.invalidate();
         // Tab shows the list with what mods add to the text so far.
         self.ask_chat_suggestions();
         self.ask_command_suggestions();

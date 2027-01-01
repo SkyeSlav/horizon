@@ -25,8 +25,8 @@ use super::event_loop::EventLoopCtl;
 use super::{Game, Screen};
 use horizon_client::hud::HudBatch;
 use std::time::{Duration, Instant};
-use winit::event::{Touch, TouchPhase};
-use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::event::{DeviceId, ElementState, KeyEvent, Touch, TouchPhase, WindowEvent};
+use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
 /// GUI pixels of two-finger travel per wheel line.
 const WHEEL_LINE_PX: f32 = 18.0;
@@ -126,6 +126,7 @@ fn aux_label_scale(text_w: f32, cell_w: f32) -> f32 {
 fn aux_key_fields(key: KeyCode, pressed: bool) -> (Key, Option<&'static str>) {
     let (logical_key, text) = match key {
         KeyCode::Tab => (Key::Named(NamedKey::Tab), None),
+        KeyCode::Escape => (Key::Named(NamedKey::Escape), None),
         KeyCode::F1 => (Key::Named(NamedKey::F1), None),
         KeyCode::F2 => (Key::Named(NamedKey::F2), None),
         KeyCode::F3 => (Key::Named(NamedKey::F3), None),
@@ -150,6 +151,28 @@ fn aux_key_fields(key: KeyCode, pressed: bool) -> (Key, Option<&'static str>) {
         ),
     };
     (logical_key, if pressed { text } else { None })
+}
+
+/// The window event one aux key press or release stands for, so the
+/// dispatch gates see the same synthetic key a physical key would send.
+fn aux_key_window_event(key: KeyCode, pressed: bool) -> WindowEvent {
+    let (logical_key, text) = aux_key_fields(key, pressed);
+    WindowEvent::KeyboardInput {
+        device_id: DeviceId::dummy(),
+        event: KeyEvent {
+            physical_key: PhysicalKey::Code(key),
+            logical_key,
+            text: text.map(|t| t.into()),
+            location: KeyLocation::Standard,
+            state: if pressed {
+                ElementState::Pressed
+            } else {
+                ElementState::Released
+            },
+            repeat: false,
+        },
+        is_synthetic: true,
+    }
 }
 
 /// What one touch event asks the virtual mouse to do.
@@ -451,7 +474,9 @@ impl Game<'_> {
                 self.touch_aux_dispatch(event_loop, KeyCode::F3, latch);
             }
             Aux::Back => {
-                let _ = self.pad_back();
+                if !self.touch_aux_gated(KeyCode::Escape, true) {
+                    let _ = self.pad_back();
+                }
             }
             Aux::Key(_, key) => self.touch_aux_key(event_loop, key),
         }
@@ -464,8 +489,10 @@ impl Game<'_> {
     /// screen hooks, menu focus, each screen's own key arm (a dialog's
     /// Tab, Options' binding capture) and binding translation are the
     /// single truth, so a rebound fullscreen key stays rebound and Tab
-    /// cycles a dialog's fields. Latched Shift/Ctrl wrap the pair, so Tab
-    /// is Shift+Tab and Q is Ctrl+Q.
+    /// cycles a dialog's fields. Between the global and screen handling
+    /// sit the gates a physical key meets in the window handler: the
+    /// loading screen and a closing save consume the event first. Latched
+    /// Shift/Ctrl wrap the pair, so Tab is Shift+Tab and Q is Ctrl+Q.
     fn touch_aux_key(&mut self, event_loop: &dyn EventLoopCtl, key: KeyCode) {
         // The F3+ latch owns the hold: tapping the plain F3 cell must not
         // release it under the lit latch; F3+ itself releases.
@@ -476,6 +503,13 @@ impl Game<'_> {
             g.touch_aux_dispatch(event_loop, key, true);
             g.touch_aux_dispatch(event_loop, key, false);
         });
+    }
+
+    /// Whether the loading screen or a pending closing save consumes this
+    /// aux key, the two gates a physical key meets in the window handler.
+    fn touch_aux_gated(&mut self, key: KeyCode, pressed: bool) -> bool {
+        self.loading_consumes_window_event(&aux_key_window_event(key, pressed))
+            || self.pending_save.is_some()
     }
 
     /// One aux press or release through the physical key handling. The
@@ -489,6 +523,9 @@ impl Game<'_> {
         }
         let (logical_key, text) = aux_key_fields(key, pressed);
         if self.global_key_input(key, pressed, false, &logical_key) {
+            return;
+        }
+        if self.touch_aux_gated(key, pressed) {
             return;
         }
         let result = self.screen_key_input(
@@ -938,6 +975,49 @@ mod tests {
             let status = game.dialog_status();
             assert_eq!(status["open"]["inputs"][0]["value"], "q");
             assert_eq!(status["open"]["inputs"][1]["value"], "q");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn aux_keys_and_back_wait_for_a_pending_world_entry() {
+        use horizon_core::nbt::Tag;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.title = None;
+            game.screen = Screen::Playing;
+            let s = |value: &str| Tag::String(value.into());
+            let input = |key: &str, label: &str| {
+                Tag::compound([
+                    ("type", s("minecraft:text")),
+                    ("key", s(key)),
+                    ("label", s(label)),
+                ])
+            };
+            let dialog = Tag::compound([
+                ("type", s("minecraft:notice")),
+                ("title", s("Name")),
+                (
+                    "inputs",
+                    Tag::List(vec![input("first", "First"), input("second", "Second")]),
+                ),
+            ]);
+            game.show_dialog(&dialog);
+            game.pending_entry = Some(crate::game::PendingWorldEntry::StudioReplay(
+                std::path::PathBuf::from("trip.mcpr"),
+            ));
+            game.touch_aux_key(&NoEventLoop, KeyCode::Tab);
+            game.touch_aux_key(&NoEventLoop, KeyCode::KeyQ);
+            let status = game.dialog_status();
+            assert_eq!(status["open"]["inputs"][0]["value"], "");
+            assert_eq!(status["open"]["inputs"][1]["value"], "");
+            game.touch_menu.aux_open = true;
+            let cell = aux_cell(800.0, 600.0, 0);
+            let at = (cell.0 + cell.2 / 2.0, cell.1 + cell.3 / 2.0);
+            assert!(game.touch_aux_tap(&NoEventLoop, at, 800.0, 600.0));
+            assert!(
+                game.pending_entry.is_none(),
+                "a gated Back cancels the pending entry as Escape does"
+            );
         });
     }
 }
