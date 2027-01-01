@@ -13,10 +13,7 @@ use horizon_client::{
     ui::EditBox,
 };
 use std::collections::{HashMap, HashSet};
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 /// The names a server can make the social screen remember.
 const MOST_SOCIAL_NAMES: usize = 16_384;
@@ -80,7 +77,9 @@ impl Game<'_> {
     /// `discoveredNamesToUUID`, and stays after the entry is removed.
     pub(super) fn social_add_player(&mut self, id: u128, name: &str) {
         // Names a server made up and took away again stay here, so their number has an end.
-        if self.social.discovered.len() < MOST_SOCIAL_NAMES || self.social.discovered.contains_key(name) {
+        if self.social.discovered.len() < MOST_SOCIAL_NAMES
+            || self.social.discovered.contains_key(name)
+        {
             self.social.discovered.insert(name.to_owned(), id);
         }
     }
@@ -319,18 +318,8 @@ impl Game<'_> {
         // `social_view` clamps it to the list.
         let _ = self.social_view();
     }
-    /// The search box has the focus from the start (`setInitialFocus`): typing fills it.
-    pub(super) fn social_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        let PhysicalKey::Code(key) = event.physical_key else {
-            return;
-        };
-        self.social_key_code(key, event.text.as_deref());
-    }
-    /// `social_key`'s press on `key` (`text`: what it types).
-    fn social_key_code(&mut self, key: KeyCode, text: Option<&str>) {
+    /// A press on `key` on the social screen (`text`: what it types).
+    pub(in crate::game) fn social_key_code(&mut self, key: KeyCode, text: Option<&str>) {
         match key {
             KeyCode::Escape => self.close_social(),
             _ => {

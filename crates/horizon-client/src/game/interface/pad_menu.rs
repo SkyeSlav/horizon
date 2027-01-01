@@ -2320,6 +2320,10 @@ impl Game<'_> {
 
     /// Horizon's own keyboard over the focused field.
     pub(super) fn pad_open_horizon_keyboard(&mut self) {
+        // The keyboard opens over the prompt that is up now: a first tap in a
+        // fresh dialog lands before any poll recorded it, and the next poll
+        // must not see a new prompt and close the keyboard that just opened.
+        self.pad.menu.prompt = self.pad_prompt_key();
         let suggests = self.screen == Screen::Chat && self.title.is_none() && !self.dialog_open();
         self.pad.menu.osk = Some(Keyboard::new(self.pad_enter_keeps_typing(), suggests));
         self.pad.menu.osk_screen = self.key_screen();
@@ -2761,6 +2765,36 @@ mod tests {
                 ])]),
             ),
         ])
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_keyboard_opened_in_a_fresh_dialog_survives_the_next_poll() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.title = None;
+            game.screen = Screen::Playing;
+            game.show_dialog(&name_dialog());
+            assert!(
+                game.pad.menu.prompt.is_none(),
+                "a fresh dialog was not polled yet"
+            );
+
+            game.pad_open_horizon_keyboard();
+            assert!(game.pad.menu.osk.is_some());
+
+            game.pad_prompt_changed();
+            assert!(
+                game.pad.menu.osk.is_some(),
+                "the next poll closed the keyboard it just opened"
+            );
+
+            game.close_dialogs();
+            game.pad_prompt_changed();
+            assert!(
+                game.pad.menu.osk.is_none(),
+                "a real prompt change no longer closes the keyboard"
+            );
+        });
     }
 
     #[test]

@@ -15,9 +15,9 @@
 //! a tap lands focus in a text field, and its output goes through the
 //! pad's sink, so every field types the same. While it is up the system
 //! input method stays off (`sync_ime`), so the two keyboards never stack.
-//! Aux keys dispatch through the same key paths a keyboard press takes
-//! (`key_focus_key`, `key_pressed`, the debug keys), never direct screen
-//! calls, so each screen's key table stays the single truth.
+//! Aux keys dispatch through the same global and screen key handling as
+//! physical keys, never direct screen calls, so each screen's key
+//! handling and the bindings stay the single truth.
 //!
 //! Out of this slice: the layout editor (6a/6b/11c). Play touch is
 //! part 11a, beside this in `android_touch.rs`.
@@ -26,7 +26,7 @@ use super::{Game, Screen};
 use horizon_client::hud::HudBatch;
 use std::time::{Duration, Instant};
 use winit::event::{Touch, TouchPhase};
-use winit::keyboard::KeyCode;
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 /// GUI pixels of two-finger travel per wheel line.
 const WHEEL_LINE_PX: f32 = 18.0;
@@ -117,6 +117,39 @@ fn aux_caption(aux: Aux) -> std::borrow::Cow<'static, str> {
 /// padding on each side; a caption that fits draws at full size.
 fn aux_label_scale(text_w: f32, cell_w: f32) -> f32 {
     ((cell_w - 8.0) / text_w).min(1.0)
+}
+
+/// The logical key and character one aux cell sends: the key as a
+/// keyboard reports it, with its character on the press for the letter and
+/// digit cells, so text fields and edit shortcuts hear what a keyboard
+/// press would type.
+fn aux_key_fields(key: KeyCode, pressed: bool) -> (Key, Option<&'static str>) {
+    let (logical_key, text) = match key {
+        KeyCode::Tab => (Key::Named(NamedKey::Tab), None),
+        KeyCode::F1 => (Key::Named(NamedKey::F1), None),
+        KeyCode::F2 => (Key::Named(NamedKey::F2), None),
+        KeyCode::F3 => (Key::Named(NamedKey::F3), None),
+        KeyCode::F5 => (Key::Named(NamedKey::F5), None),
+        KeyCode::F11 => (Key::Named(NamedKey::F11), None),
+        KeyCode::KeyQ => (Key::Character("q".into()), Some("q")),
+        KeyCode::KeyF => (Key::Character("f".into()), Some("f")),
+        KeyCode::KeyE => (Key::Character("e".into()), Some("e")),
+        KeyCode::Digit1 => (Key::Character("1".into()), Some("1")),
+        KeyCode::Digit2 => (Key::Character("2".into()), Some("2")),
+        KeyCode::Digit3 => (Key::Character("3".into()), Some("3")),
+        KeyCode::Digit4 => (Key::Character("4".into()), Some("4")),
+        KeyCode::Digit5 => (Key::Character("5".into()), Some("5")),
+        KeyCode::Digit6 => (Key::Character("6".into()), Some("6")),
+        KeyCode::Digit7 => (Key::Character("7".into()), Some("7")),
+        KeyCode::Digit8 => (Key::Character("8".into()), Some("8")),
+        KeyCode::Digit9 => (Key::Character("9".into()), Some("9")),
+        KeyCode::Digit0 => (Key::Character("0".into()), Some("0")),
+        _ => (
+            Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+            None,
+        ),
+    };
+    (logical_key, if pressed { text } else { None })
 }
 
 /// What one touch event asks the virtual mouse to do.
@@ -414,16 +447,8 @@ impl Game<'_> {
             Aux::RightClick => self.touch_menu.right_latch = !self.touch_menu.right_latch,
             Aux::F3Hold => {
                 self.touch_menu.f3_latch = !self.touch_menu.f3_latch;
-                if self.touch_menu.f3_latch {
-                    self.physical_keys.insert(KeyCode::F3);
-                    self.debug_key(KeyCode::F3, horizon_client::debug_keys::KeyAction::Press);
-                } else {
-                    self.physical_keys.remove(&KeyCode::F3);
-                    self.debug_key(
-                        KeyCode::F3,
-                        horizon_client::debug_keys::KeyAction::Release,
-                    );
-                }
+                let latch = self.touch_menu.f3_latch;
+                self.touch_aux_dispatch(event_loop, KeyCode::F3, latch);
             }
             Aux::Back => {
                 let _ = self.pad_back();
@@ -433,45 +458,54 @@ impl Game<'_> {
         true
     }
 
-    /// One aux key press, through the paths a keyboard press takes, in the
-    /// physical key order: the window shortcuts first (fullscreen, then the
-    /// binding-aware screenshot shortcut), the debug keys, the mod
-    /// `ScreenEvent.KeyPressed.Pre` veto, menu focus navigation, then the
-    /// screen's own key table. Latched Shift/Ctrl wrap it, so Tab is
-    /// Shift+Tab and Q is Ctrl+Q. The physical key is held for the press
-    /// and let go after, so `physical_keys` stays truthful.
+    /// One aux key press and release, dispatched through the same global
+    /// and screen key handling as a physical key (`global_key_input`,
+    /// `screen_key_input`): the window shortcuts, the debug keys, the mod
+    /// screen hooks, menu focus, each screen's own key arm (a dialog's
+    /// Tab, Options' binding capture) and binding translation are the
+    /// single truth, so a rebound fullscreen key stays rebound and Tab
+    /// cycles a dialog's fields. Latched Shift/Ctrl wrap the pair, so Tab
+    /// is Shift+Tab and Q is Ctrl+Q.
     fn touch_aux_key(&mut self, event_loop: &dyn EventLoopCtl, key: KeyCode) {
         // The F3+ latch owns the hold: tapping the plain F3 cell must not
         // release it under the lit latch; F3+ itself releases.
         if key == KeyCode::F3 && self.touch_menu.f3_latch {
             return;
         }
-        let (shift, ctrl) = (self.touch_menu.shift_latch, self.touch_menu.ctrl_latch);
-        let press = |game: &mut Self| {
-            game.physical_keys.insert(key);
-            if horizon_client::keybinds::key_name(key)
-                == Some(game.settings.keys.get("key.fullscreen"))
-                && !(game.screen == Screen::Options && game.options_waiting_for_key())
-                && !game.debug_keys.modifier_down
-            {
-                game.toggle_fullscreen();
-            } else if !game.screenshot_shortcut(key, false)
-                && !game.debug_key(key, horizon_client::debug_keys::KeyAction::Press)
-                && !game.screen_key_pressed(key, false)
-                && !game.key_focus_key(event_loop, key)
-            {
-                let _ = game.key_pressed(key, key);
+        self.touch_with_latches(|g| {
+            g.touch_aux_dispatch(event_loop, key, true);
+            g.touch_aux_dispatch(event_loop, key, false);
+        });
+    }
+
+    /// One aux press or release through the physical key handling. The
+    /// physical key state moves as the window handler moves it for a real
+    /// key, before the dispatch that reads it.
+    fn touch_aux_dispatch(&mut self, event_loop: &dyn EventLoopCtl, key: KeyCode, pressed: bool) {
+        if pressed {
+            self.physical_keys.insert(key);
+        } else {
+            self.physical_keys.remove(&key);
+        }
+        let (logical_key, text) = aux_key_fields(key, pressed);
+        if self.global_key_input(key, pressed, false, &logical_key) {
+            return;
+        }
+        let result = self.screen_key_input(
+            event_loop,
+            PhysicalKey::Code(key),
+            pressed,
+            false,
+            text,
+            &logical_key,
+        );
+        self.apply_pending_mod_link();
+        if let Err(e) = result {
+            if self.export.is_some() {
+                self.abort_export(Some(e.to_string()));
             }
-            game.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
-            game.physical_keys.remove(&key);
-        };
-        match (shift, ctrl) {
-            (true, true) => self.pad_with_modifier(KeyCode::ShiftLeft, |g| {
-                g.pad_with_modifier(KeyCode::ControlLeft, press)
-            }),
-            (true, false) => self.pad_with_modifier(KeyCode::ShiftLeft, press),
-            (false, true) => self.pad_with_modifier(KeyCode::ControlLeft, press),
-            (false, false) => press(self),
+            self.error = Some(e.into());
+            self.exit_on_error(event_loop);
         }
     }
 
@@ -548,6 +582,8 @@ impl Game<'_> {
         self.touch_menu.shift_latch = false;
         self.touch_menu.ctrl_latch = false;
         self.touch_menu.right_latch = false;
+        // A screen change or device takeover lets the hold go directly,
+        // without dispatching a release into the screen that replaced it.
         if std::mem::take(&mut self.touch_menu.f3_latch) {
             self.physical_keys.remove(&KeyCode::F3);
             self.debug_key(KeyCode::F3, horizon_client::debug_keys::KeyAction::Release);
@@ -797,7 +833,10 @@ mod tests {
 
     #[test]
     fn aux_action_captions_resolve_through_translations() {
-        assert_eq!(aux_caption(Aux::Back), horizon_client::lang::get("gui.back"));
+        assert_eq!(
+            aux_caption(Aux::Back),
+            horizon_client::lang::get("gui.back")
+        );
         assert_eq!(
             aux_caption(Aux::RightClick),
             horizon_client::lang::get("key.mouse.right")
@@ -834,5 +873,71 @@ mod tests {
         };
         assert_eq!(touch.clear(), vec![Intent::CancelPress(true)]);
         assert_eq!(touch.clear(), Vec::new());
+    }
+
+    struct NoEventLoop;
+    impl EventLoopCtl for NoEventLoop {
+        fn exit(&self) {
+            unreachable!("a press in a menu does not exit the event loop");
+        }
+        fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {
+            unreachable!("a press in a menu does not change the event loop");
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn aux_f11_respects_a_rebound_fullscreen_key() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.title = None;
+            game.screen = Screen::Paused;
+            let was = game.settings.fullscreen;
+            game.settings.keys.set("key.fullscreen", "key.mouse.7");
+            game.touch_aux_key(&NoEventLoop, KeyCode::F11);
+            assert_eq!(
+                game.settings.fullscreen, was,
+                "aux F11 toggled after key.fullscreen was rebound"
+            );
+            game.settings.keys.set("key.fullscreen", "key.keyboard.f11");
+            game.touch_aux_key(&NoEventLoop, KeyCode::F11);
+            assert_ne!(
+                game.settings.fullscreen, was,
+                "aux F11 no longer toggles the bound key"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn aux_tab_cycles_a_dialog_field_before_typing() {
+        use horizon_core::nbt::Tag;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.title = None;
+            game.screen = Screen::Playing;
+            let s = |value: &str| Tag::String(value.into());
+            let input = |key: &str, label: &str| {
+                Tag::compound([
+                    ("type", s("minecraft:text")),
+                    ("key", s(key)),
+                    ("label", s(label)),
+                ])
+            };
+            let dialog = Tag::compound([
+                ("type", s("minecraft:notice")),
+                ("title", s("Name")),
+                (
+                    "inputs",
+                    Tag::List(vec![input("first", "First"), input("second", "Second")]),
+                ),
+            ]);
+            game.show_dialog(&dialog);
+            game.touch_aux_key(&NoEventLoop, KeyCode::Tab);
+            game.touch_aux_key(&NoEventLoop, KeyCode::KeyQ);
+            game.touch_aux_key(&NoEventLoop, KeyCode::Tab);
+            game.touch_aux_key(&NoEventLoop, KeyCode::KeyQ);
+            let status = game.dialog_status();
+            assert_eq!(status["open"]["inputs"][0]["value"], "q");
+            assert_eq!(status["open"]["inputs"][1]["value"], "q");
+        });
     }
 }

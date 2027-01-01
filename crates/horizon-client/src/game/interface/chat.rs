@@ -77,7 +77,7 @@ fn horizon_profiler_args<'a>(
         .then_some(args)
 }
 use winit::{
-    event::{KeyEvent, MouseButton},
+    event::MouseButton,
     keyboard::{KeyCode, PhysicalKey},
 };
 
@@ -963,7 +963,10 @@ impl Game<'_> {
             && let Some(features) = self.res.behaviours().live_features()
         {
             let registries = &mut self.ui.registries.by_registry;
-            for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"] {
+            for registry in [
+                "minecraft:worldgen/feature",
+                "minecraft:worldgen/placed_feature",
+            ] {
                 if let Some(ids) = features.registry_ids(registry) {
                     registries.entry(registry.to_owned()).or_default().ids =
                         ids.iter().cloned().collect();
@@ -1511,9 +1514,17 @@ impl Game<'_> {
             focused,
         );
     }
-    /// Keys while the chat screen is open.
-    pub(super) fn chat_key(&mut self, event: &KeyEvent) {
-        if let Some(shortcut) = self.edit_shortcut(event) {
+    /// `chat_key` on a key's fields, for a press no window event carries
+    /// (the touch aux grid's synthetic keys).
+    pub(in crate::game) fn chat_key_fields(
+        &mut self,
+        key: KeyCode,
+        logical_key: &winit::keyboard::Key,
+        text: Option<&str>,
+        pressed: bool,
+    ) {
+        if let Some(shortcut) = self.edit_shortcut_key(logical_key, PhysicalKey::Code(key), pressed)
+        {
             let m = Measure(&self.gui.atlas.font);
             let c = chat_commands(&self.remote, &self.ui.registries);
             if let Some(screen) = self.ui.chat_screen.as_mut() {
@@ -1521,13 +1532,10 @@ impl Game<'_> {
             }
             return;
         }
-        let PhysicalKey::Code(key) = event.physical_key else {
-            return;
-        };
-        self.chat_key_code(key, event.text.as_deref());
+        self.chat_key_code(key, text);
     }
     /// A key (and the text it typed) while the chat screen is open.
-    pub(super) fn chat_key_code(&mut self, key: KeyCode, typed_text: Option<&str>) {
+    pub(in crate::game) fn chat_key_code(&mut self, key: KeyCode, typed_text: Option<&str>) {
         // Tab shows the list with what mods add to the text so far.
         self.ask_chat_suggestions();
         // The live modifiers, not `self.keys`: every ModifiersChanged runs
