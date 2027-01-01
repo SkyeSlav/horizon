@@ -134,7 +134,10 @@ impl Placement {
 
     /// Brings a value read from disk back on screen and into range.
     pub fn sanitize(&mut self) {
-        self.size = finite_or(self.size, 0.15).clamp(0.045, 0.45);
+        // The floor stays below the smallest factory-materialized size
+        // (aspect * 0.12 on a narrow portrait surface), or sanitizing on
+        // save would grow a button the editor just shrank to fit.
+        self.size = finite_or(self.size, 0.15).clamp(0.01, 0.45);
         self.opacity = finite_or(self.opacity, 0.65).clamp(0.0, 1.0);
         for c in &mut self.center {
             *c = finite_or(*c, 0.5).clamp(0.025, 0.975);
@@ -492,7 +495,7 @@ mod tests {
         assert_eq!(s.button_visibility[0], FOLLOW_SCHEME);
         let p = s.layouts[0][0];
         assert_eq!(p.center, [0.5, 0.975]);
-        assert_eq!(p.size, 0.045);
+        assert_eq!(p.size, 0.01);
         assert_eq!(p.opacity, 0.65);
     }
 

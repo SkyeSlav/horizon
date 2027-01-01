@@ -196,7 +196,7 @@ impl Editor {
     /// Scales the selection's saved size by `factor`, in the saved range.
     pub fn resize(&mut self, settings: &mut Settings, factor: f32) {
         if let Some(p) = self.placement_mut(settings) {
-            p.size = (p.size * factor).clamp(0.045, 0.45);
+            p.size = (p.size * factor).clamp(0.01, 0.45);
         }
     }
 
@@ -531,6 +531,30 @@ mod tests {
             "centre y should be preserved: {:.3} vs {:.3}",
             after.center[1],
             effective.center[1]
+        );
+
+        // Narrower still, the materialized size is below the old saved
+        // floor: sanitizing on save must not grow it back.
+        let mut s = Settings {
+            button_scale: 2.0,
+            ..Default::default()
+        };
+        let effective = e
+            .placement(&s, 0.3, Selection::BuiltIn(Control::Chat))
+            .unwrap();
+        assert!((effective.size - 0.072).abs() < 0.001);
+        assert!(e.begin_drag(&s, 0.3, effective.center));
+        e.drag_to(&mut s, 0.3, effective.center);
+        e.end_drag();
+        s.sanitize();
+        let after = e
+            .placement(&s, 0.3, Selection::BuiltIn(Control::Chat))
+            .unwrap();
+        assert!(
+            (after.size - effective.size).abs() < 0.001,
+            "narrow size should survive sanitize: {:.3} vs {:.3}",
+            after.size,
+            effective.size
         );
     }
 }
