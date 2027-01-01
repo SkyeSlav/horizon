@@ -11,12 +11,11 @@
 //! next touch. Nothing draws before the first touch (the seen latch), so a
 //! desktop with no touch surface sees no change.
 //!
-//! Out of this slice, named gaps: world tap
-//! and hold schemes (the crosshair scheme is forced, tap schemes wait),
-//! the layout editor (6a/6b/11c), aux keys and touch keyboard (9b), and
-//! gyro aim (12).
+//! Out of this slice, named gaps: the custom button editor (6b), gyro aim
+//! (12), and live labels for the vertical movement buttons.
 use super::{Game, Screen};
 use horizon_client::actions::Action;
+use horizon_client::first_person::Hand;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
 use horizon_client_ui::touch::{TouchControls, projectile_crosshair};
@@ -41,6 +40,14 @@ pub(super) struct PlayTouch {
     buttons: PadState,
     /// A touch press can be followed by a release poll before movement ticks.
     jump_pending: bool,
+    /// Where the current world tap or hold aims (0..1 of the surface), kept
+    /// after a tap lifts until the tick consumes its queued click.
+    aim: Option<[f32; 2]>,
+    /// A tap click is queued: keep `aim` until `touch_aim_consumed`.
+    aim_tap: bool,
+    /// Field of view in degrees when `aim` was stored, so the tap ray does
+    /// not recompute it (and rerun mod FOV hooks) on every pick.
+    aim_fov: f32,
     /// Touch owners per dispatched action: a built-in button and a custom
     /// button can hold the same action, and it releases only when the last
     /// of them lets go.
@@ -70,6 +77,18 @@ fn touch_button_down(state: &PadState, button: Button) -> bool {
         Button::LeftTrigger => state.triggers[0] > 0.0,
         Button::RightTrigger => state.triggers[1] > 0.0,
         _ => state.held(button),
+    }
+}
+
+/// The trigger a short world tap fires: attack on a targeted entity, use
+/// elsewhere unless the item holds to use.
+fn tap_trigger(entity_targeted: bool, held_use: bool) -> Option<usize> {
+    if entity_targeted {
+        Some(1)
+    } else if held_use {
+        None
+    } else {
+        Some(0)
     }
 }
 
@@ -127,13 +146,9 @@ impl Game<'_> {
     /// persisted. Recomputed on each use so rebinds and newly registered
     /// mod buttons are picked up without a refresh hook of our own.
     fn touch_refresh(&mut self, size: [u32; 2]) {
-        let mut settings = self.merged_touch_settings();
-        // World tap and hold schemes are a later parity step: force the
-        // crosshair scheme so a saved tap layout cannot fire world actions
-        // this wiring does not aim.
-        settings.crosshair_gestures = false;
+        let settings = self.merged_touch_settings();
         self.touch_play.controls.settings = settings;
-        self.touch_play.controls.force_crosshair = true;
+        self.touch_play.controls.force_crosshair = false;
         self.touch_play.controls.viewport(size[0], size[1]);
     }
 
@@ -214,9 +229,34 @@ impl Game<'_> {
         let size = self.play_touch_surface();
         self.touch_refresh(size);
         self.touch_sync_flags();
-        let state = self.touch_play.controls.poll_state();
-        // World taps are out of this slice; never let one queue up.
-        let _ = self.touch_play.controls.take_tap();
+        let mut state = self.touch_play.controls.poll_state();
+        if let Some(aim) = self.touch_play.controls.aim {
+            self.touch_play.aim = Some(aim);
+            if let Some(eye) = self.eye_position() {
+                self.touch_play.aim_fov = self.fov_degrees(1.0, eye);
+            }
+        }
+        let (holding, holding_use) = (
+            self.touch_play.controls.holding,
+            self.touch_play.controls.holding_use,
+        );
+        if holding && !holding_use && self.touch_entity_accepts_use() {
+            state.triggers = [1.0, 0.0];
+            self.touch_play.controls.latch_use();
+        }
+        if let Some(held_use) = self.touch_play.controls.take_tap() {
+            let entity_targeted = self.entity_targeted() && self.using.is_none();
+            if let Some(slot) = tap_trigger(entity_targeted, held_use) {
+                state.triggers[slot] = 1.0;
+                self.touch_play.aim_tap = true;
+            }
+        }
+        if self.touch_play.controls.aim.is_none()
+            && !self.touch_play.aim_tap
+            && !self.touch_play.controls.holding
+        {
+            self.touch_play.aim = None;
+        }
         self.touch_drain();
         self.touch_dispatch_buttons(&state);
         // Only the axes join the pad merge: the buttons already fired
@@ -227,6 +267,66 @@ impl Game<'_> {
             right: state.right,
             ..PadState::default()
         }
+    }
+
+    /// The field of view in degrees the tap ray was picked with.
+    pub(in crate::game) fn touch_aim_fov(&self) -> f32 {
+        let fov = self.touch_play.aim_fov;
+        if (1.0..=179.0).contains(&fov) {
+            fov
+        } else {
+            self.settings.fov.clamp(1.0, 179.0)
+        }
+    }
+
+    /// Whether the entity under the finger ray takes a use click rather than
+    /// an attack.
+    fn touch_entity_accepts_use(&mut self) -> bool {
+        let boat = self.boat_hit().is_some_and(|(_, d)| self.before_block(d));
+        let cart = self.cart_hit().is_some_and(|(_, d)| self.before_block(d));
+        let stand = self
+            .armor_stand_hit()
+            .is_some_and(|(_, d, _)| self.before_block(d));
+        let frame = self.frame_hit().is_some_and(|(_, d)| self.before_block(d));
+        if boat || cart || stand || frame {
+            return true;
+        }
+        if let Some((i, d, _)) = self.mob_hit()
+            && self.before_block(d)
+        {
+            return self.remote_mob_would_take(i, Hand::Main)
+                || self.remote_mob_would_take(i, Hand::Off);
+        }
+        false
+    }
+
+    /// Where a queued or active world aim sits (0..1 of the surface), only
+    /// while touch is in charge.
+    pub(in crate::game) fn touch_aim_point(&self) -> Option<[f32; 2]> {
+        if self.touch_play_active() {
+            self.touch_play.aim
+        } else {
+            None
+        }
+    }
+
+    /// The tick consumed the queued tap click: clear `aim_tap` but keep `aim`.
+    /// The synthesized trigger stays down until the next poll dispatches its
+    /// release, and a held repeat tick in between must keep mining where the
+    /// finger tapped, not at the crosshair. The next poll drops `aim` once no
+    /// tap is queued.
+    pub(in crate::game) fn touch_aim_consumed(&mut self) {
+        if self.touch_play.aim_tap {
+            self.touch_play.aim_tap = false;
+        }
+    }
+
+    /// Whether the crosshair draws: always without touch-driven play, and
+    /// with touch only for crosshair schemes or projectile items.
+    pub(in crate::game) fn touch_crosshair_shown(&self) -> bool {
+        !self.touch_play_active()
+            || self.touch_settings.crosshair()
+            || self.touch_play.controls.projectile_crosshair
     }
 
     /// Whether a touch button, built-in or custom, holds `action` now.
@@ -391,6 +491,8 @@ impl Game<'_> {
         self.touch_drain();
         self.touch_dispatch_buttons(&PadState::default());
         self.touch_cancel_jump();
+        self.touch_play.aim = None;
+        self.touch_play.aim_tap = false;
     }
 
     /// The live facts the controls draw and hit-test by.
@@ -493,8 +595,16 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
+    use super::{Button, PadState, TOUCH_BUTTONS, tap_trigger, touch_button_down};
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
+
+    #[test]
+    fn tap_trigger_attacks_entities_and_uses_world() {
+        assert_eq!(tap_trigger(true, true), Some(1));
+        assert_eq!(tap_trigger(true, false), Some(1));
+        assert_eq!(tap_trigger(false, true), None);
+        assert_eq!(tap_trigger(false, false), Some(0));
+    }
 
     #[test]
     fn camera_degrees_convert_to_turn_units() {
