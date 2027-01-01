@@ -79,6 +79,11 @@ impl Game<'_> {
         self.touch_play.seen && self.touch_play.active
     }
 
+    /// Touch has been used at least once (the seen latch).
+    pub(super) fn touch_used(&self) -> bool {
+        self.touch_play.seen
+    }
+
     /// A touch landed somewhere (menu or play): touch is in charge.
     #[cfg(target_os = "android")]
     pub(super) fn touch_seen(&mut self) {

@@ -21,6 +21,9 @@ pub(super) struct TouchEditor {
     editor: Editor,
     /// Opened from the Controls page: Done goes back there.
     from_options: bool,
+    /// An edit landed: only then does closing save, so merely opening the
+    /// editor never overwrites the layout file.
+    pub(in crate::game) edited: bool,
 }
 
 const BUTTON_H: f32 = 20.0;
@@ -42,6 +45,9 @@ impl Game<'_> {
     /// Opens the editor, from the Controls page (`from_options`) or from
     /// play's Touch settings button.
     pub(super) fn open_touch_editor(&mut self, from_options: bool) {
+        if self.player.is_none() || self.title.is_some() {
+            return;
+        }
         self.set_screen(Screen::TouchEditor);
         if self.screen != Screen::TouchEditor {
             // A mod's `screen_opening` answered.
@@ -57,7 +63,9 @@ impl Game<'_> {
     }
 
     pub(super) fn close_touch_editor(&mut self) {
-        self.save_touch_settings();
+        if self.touch_editor_state.as_ref().is_some_and(|e| e.edited) {
+            self.save_touch_settings();
+        }
         if self
             .touch_editor_state
             .as_ref()
@@ -209,6 +217,7 @@ impl Game<'_> {
         if right {
             if let Some(state) = &mut self.touch_editor_state {
                 state.editor.reset_selected(&mut self.touch_settings);
+                state.edited = true;
             }
             self.save_touch_settings();
             return;
@@ -240,8 +249,13 @@ impl Game<'_> {
                     7 => state.editor.reset_selected(settings),
                     _ => state.editor.cycle_scheme(settings),
                 }
+                if i >= 2 {
+                    state.edited = true;
+                }
             }
-            self.save_touch_settings();
+            if i >= 2 {
+                self.save_touch_settings();
+            }
             return;
         }
         let point = self.editor_point();
@@ -255,6 +269,9 @@ impl Game<'_> {
         let point = self.editor_point();
         let aspect = self.editor_aspect();
         if let Some(state) = &mut self.touch_editor_state {
+            if state.editor.dragging() {
+                state.edited = true;
+            }
             state
                 .editor
                 .drag_to(&mut self.touch_settings, aspect, point);
@@ -278,8 +295,9 @@ impl Game<'_> {
                 &mut self.touch_settings,
                 if amount > 0.0 { 1.1 } else { 1.0 / 1.1 },
             );
+            state.edited = true;
+            self.save_touch_settings();
         }
-        self.save_touch_settings();
     }
 }
 

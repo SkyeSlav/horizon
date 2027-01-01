@@ -250,12 +250,23 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Reads `path`; a missing or unreadable file gives the defaults.
+    /// Reads `path`; a missing file gives the defaults. An unreadable one
+    /// also gives the defaults, but is first kept as a `.bak` beside it, so
+    /// a later save cannot destroy the only copy of a damaged layout.
     pub fn load(path: &Path) -> Self {
-        let mut settings: Self = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut settings: Self = match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(settings) => settings,
+                Err(_) => {
+                    let backup = path.with_extension("json.bak");
+                    if !backup.exists() {
+                        let _ = std::fs::copy(path, &backup);
+                    }
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        };
         settings.sanitize();
         settings
     }
@@ -385,6 +396,18 @@ mod tests {
 
     fn temp_file(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("horizon-touch-{name}-{}.json", std::process::id()))
+    }
+
+    #[test]
+    fn a_damaged_layout_file_is_kept_as_a_backup() {
+        let file = temp_file("damaged");
+        let backup = file.with_extension("json.bak");
+        let _ = std::fs::remove_file(&backup);
+        std::fs::write(&file, b"{not json").unwrap();
+        assert_eq!(Settings::load(&file), Settings::default());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{not json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_file(&backup).unwrap();
     }
 
     #[test]

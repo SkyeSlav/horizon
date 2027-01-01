@@ -2159,9 +2159,6 @@ impl Game<'_> {
         if self.screen == Screen::Win {
             return "win";
         }
-        if self.screen == Screen::TouchEditor {
-            return "touch-editor";
-        }
         if self.title.is_some() {
             return "title";
         }

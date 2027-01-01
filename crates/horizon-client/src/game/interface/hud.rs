@@ -261,19 +261,6 @@ impl Game<'_> {
             self.draw_music_toast(batch, false);
             return;
         }
-        if self.screen == Screen::TouchEditor && self.title.is_some() {
-            // The touch layout editor replaces the title; no level HUD is behind it.
-            let drawn = self.draw_screen_with_pre_hook(batch);
-            if drawn {
-                self.draw_touch_editor(batch);
-            }
-            self.draw_screen_with_post_hook(batch);
-            self.draw_toasts(batch, false);
-            self.draw_tutorial_toasts(batch, false);
-            self.draw_pack_toasts(batch, false);
-            self.draw_music_toast(batch, false);
-            return;
-        }
         if self.title.is_some() {
             // TitleScreen.extractRenderState, then ToastManager over it: vanilla
             // draws the toast manager on every screen, so a pack download or a

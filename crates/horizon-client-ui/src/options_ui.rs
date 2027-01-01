@@ -687,9 +687,9 @@ pub struct OptionsUi {
     /// (`update_pack_infos`) differs from the settings'.
     pack_reselected: bool,
     pub in_world: bool,
-    /// Whether the Options Touch Editor button is active here. The startup menu
-    /// leaves it false because no Game exists there to open the editor; the in-game
-    /// Options opens it over the title.
+    /// Whether the Controls page shows the touch editor button: in a world,
+    /// on Android or once touch has been used. The startup menu and the
+    /// title leave it false.
     pub touch_editor_available: bool,
     /// AccessibilityOptionsScreen: the loaded world's experimental feature.
     pub minecart_improvements: bool,

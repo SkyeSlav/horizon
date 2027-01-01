@@ -823,30 +823,38 @@ impl OptionsUi {
                     rows.push(Row::Big(Opt::MacosShiftHotbarScrollFix));
                 }
                 // Horizon's controller page, after vanilla's rows.
-                rows.push(Row::Buttons(
-                    button(
-                        0.0,
-                        0.0,
-                        150.0,
-                        tr("horizon.pages.open.controller"),
-                        Act::Push(Page::Controller),
-                    ),
-                    Some({
-                        // The startup menu has no Game to open the editor in.
-                        let editor = button(
+                // The touch editor only where it can open: in a world, on
+                // Android or once touch has been used. Elsewhere the
+                // Controller button keeps its full width.
+                if self.touch_editor_available {
+                    rows.push(Row::Buttons(
+                        button(
+                            0.0,
+                            0.0,
+                            150.0,
+                            tr("horizon.pages.open.controller"),
+                            Act::Push(Page::Controller),
+                        ),
+                        Some(button(
                             0.0,
                             0.0,
                             150.0,
                             tr("horizon.touch.editor"),
                             Act::TouchEditor,
-                        );
-                        if self.touch_editor_available {
-                            editor
-                        } else {
-                            inactive(editor)
-                        }
-                    }),
-                ));
+                        )),
+                    ));
+                } else {
+                    rows.push(Row::Buttons(
+                        button(
+                            0.0,
+                            0.0,
+                            310.0,
+                            tr("horizon.pages.open.controller"),
+                            Act::Push(Page::Controller),
+                        ),
+                        None,
+                    ));
+                }
                 self.filter_option_rows(rows)
             }
             Page::Mouse => pairs(MOUSE_OPTIONS),
