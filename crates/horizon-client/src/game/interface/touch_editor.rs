@@ -166,6 +166,17 @@ impl Game<'_> {
             "horizon.touch.editor.scheme",
             "gui.done",
         ];
+        let hint = Text::translate("horizon.touch.editor.hint", &[]);
+        let hw = atlas.font.width_text(&hint);
+        let top = buttons((w, h))[0].1;
+        batch.text_styled(
+            atlas,
+            &hint,
+            ((w - hw) / 2.0).floor(),
+            top - 14.0,
+            u32::MAX,
+            true,
+        );
         for (label, &(x, y, bw)) in labels.iter().zip(&buttons((w, h))) {
             let text = Text::translate(label, &[]);
             let hover = ui::hovered(self.cursor.pixel(), x, y, bw, BUTTON_H);
