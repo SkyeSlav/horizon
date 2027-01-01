@@ -389,6 +389,8 @@ pub(crate) enum Act {
     AccessibilityHelp,
     /// Credits & Attribution's Credits button (WinScreen without the poem).
     Credits,
+    /// The touch layout editor button.
+    TouchEditor,
     CopyAgentDetails,
     /// AI Agent: start or stop the repro recording.
     ToggleRecording,
@@ -564,6 +566,8 @@ pub enum Event {
     Credits,
     /// PvP & HUD's Edit HUD: open the HUD editor over the game.
     HudEditor,
+    /// Open the touch layout editor canvas.
+    TouchEditor,
     /// Copy how an agent connects (the AI Agent page).
     CopyAgentDetails,
     /// The AI Agent page's recording button: start or stop.

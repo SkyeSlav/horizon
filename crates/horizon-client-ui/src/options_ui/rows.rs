@@ -107,6 +107,7 @@ pub(super) fn tooltip_text(ui: &OptionsUi, s: &Settings, wd: &Widget) -> Option<
             .map(|(i, j)| Opt::ModSetting(i, j).tooltip_key(s)),
         Act::Push(Page::Language) => Some("options.language.tooltip".into()),
         Act::Push(Page::Accessibility) => Some("options.accessibility.tooltip".into()),
+        Act::TouchEditor => Some("horizon.touch.editor.tooltip".into()),
         _ => None,
     };
     if let Some(key) = key.filter(|key| lang::has(key)) {
@@ -826,11 +827,17 @@ impl OptionsUi {
                     button(
                         0.0,
                         0.0,
-                        310.0,
+                        150.0,
                         tr("horizon.pages.open.controller"),
                         Act::Push(Page::Controller),
                     ),
-                    None,
+                    Some(button(
+                        0.0,
+                        0.0,
+                        150.0,
+                        tr("horizon.touch.editor"),
+                        Act::TouchEditor,
+                    )),
                 ));
                 self.filter_option_rows(rows)
             }

@@ -450,7 +450,7 @@ impl Game<'_> {
             let _ = self.key_pressed(KeyCode::KeyT, KeyCode::KeyT);
         }
         if settings {
-            self.open_options(false);
+            self.open_touch_editor(false);
         }
         if debug {
             // F3 alone has no key_pressed arm; the debug-overlay action
