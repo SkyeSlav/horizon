@@ -29,6 +29,10 @@ pub(super) struct TouchEditor {
     picker: Option<usize>,
     /// The 32-button cap refused an add; shown until the next press.
     cap_notice: bool,
+    /// Where a press landed while the key picker was open. Selection or
+    /// dismissal waits for the release, so a second finger can still
+    /// scroll the picker; None means no tap is pending.
+    picker_press: Option<(f32, f32)>,
 }
 
 const BUTTON_H: f32 = 20.0;
@@ -255,6 +259,9 @@ impl Game<'_> {
     /// A press: a button, else the control under the pointer (right button
     /// resets the selection).
     pub(super) fn touch_editor_press(&mut self, right: bool) {
+        if let Some(state) = &mut self.touch_editor_state {
+            state.cap_notice = false;
+        }
         if right {
             if let Some(state) = &mut self.touch_editor_state {
                 state.editor.reset_selected(&mut self.touch_settings);
@@ -269,26 +276,8 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|e| e.picker.is_some())
         {
-            let (w, h) = self.gui_size();
-            let rows = picker_entries();
-            let offset = self.touch_editor_state.as_ref().unwrap().picker.unwrap();
-            let (pw, rh) = ((w * 0.5).min(320.0), 16.0);
-            let (px, py) = ((w - pw) / 2.0, 32.0);
-            let shown = (((h - py - BUTTON_H - GAP * 2.0) / rh) as usize).clamp(1, 16);
-            for i in 0..shown {
-                if ui::hovered(cursor, px, py + i as f32 * rh, pw, rh) {
-                    if let (Some(state), Some((token, _))) =
-                        (&mut self.touch_editor_state, rows.get(offset + i))
-                    {
-                        state.editor.set_custom_key(&mut self.touch_settings, token);
-                        state.picker = None;
-                    }
-                    self.save_touch_settings();
-                    return;
-                }
-            }
             if let Some(state) = &mut self.touch_editor_state {
-                state.picker = None;
+                state.picker_press = Some(cursor);
             }
             return;
         }
@@ -353,13 +342,73 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn touch_editor_release(&mut self) {
+    pub(super) fn touch_editor_release(&mut self, cancelled: bool) {
+        let picker_open = self
+            .touch_editor_state
+            .as_ref()
+            .is_some_and(|state| state.picker.is_some());
+        if picker_open {
+            let press = self
+                .touch_editor_state
+                .as_mut()
+                .and_then(|state| state.picker_press.take());
+            if cancelled || press.is_none() {
+                let dragged = self
+                    .touch_editor_state
+                    .as_mut()
+                    .is_some_and(|state| state.editor.end_drag());
+                if dragged {
+                    self.save_touch_settings();
+                }
+                return;
+            }
+            let (press_x, press_y) = press.unwrap();
+            let cursor = self.cursor.input();
+            if (cursor.0 - press_x).hypot(cursor.1 - press_y) > 10.0 {
+                return;
+            }
+            let (w, h) = self.gui_size();
+            let rows = picker_entries();
+            let offset = self
+                .touch_editor_state
+                .as_ref()
+                .and_then(|state| state.picker)
+                .unwrap_or(0);
+            let (pw, rh) = ((w * 0.5).min(320.0), 16.0);
+            let (px, py) = ((w - pw) / 2.0, 32.0);
+            let shown = (((h - py - BUTTON_H - GAP * 2.0) / rh) as usize).clamp(1, 16);
+            for i in 0..shown {
+                if ui::hovered(cursor, px, py + i as f32 * rh, pw, rh) {
+                    if let (Some(state), Some((token, _))) =
+                        (&mut self.touch_editor_state, rows.get(offset + i))
+                    {
+                        state.editor.set_custom_key(&mut self.touch_settings, token);
+                        state.picker = None;
+                    }
+                    self.save_touch_settings();
+                    return;
+                }
+            }
+            if let Some(state) = &mut self.touch_editor_state {
+                state.picker = None;
+            }
+            return;
+        }
         let dragged = self
             .touch_editor_state
             .as_mut()
             .is_some_and(|state| state.editor.end_drag());
         if dragged {
             self.save_touch_settings();
+        }
+    }
+
+    /// A second finger or a cancelled touch press gives up the pending
+    /// picker tap, so the synthetic release that follows picks nothing and
+    /// the wheel can scroll the open picker.
+    pub(super) fn touch_editor_cancel_press(&mut self) {
+        if let Some(state) = &mut self.touch_editor_state {
+            state.picker_press = None;
         }
     }
 
@@ -374,6 +423,7 @@ impl Game<'_> {
         }
         state.editor.set_custom_key(&mut self.touch_settings, token);
         state.picker = None;
+        state.picker_press = None;
         self.save_touch_settings();
         true
     }
@@ -382,6 +432,7 @@ impl Game<'_> {
     pub(super) fn touch_editor_scroll(&mut self, amount: f64) {
         if let Some(state) = &mut self.touch_editor_state {
             if let Some(offset) = &mut state.picker {
+                state.picker_press = None;
                 let max = picker_entries().len().saturating_sub(1);
                 *offset = if amount > 0.0 {
                     offset.saturating_sub(3)
