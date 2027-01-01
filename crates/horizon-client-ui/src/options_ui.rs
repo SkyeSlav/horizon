@@ -687,6 +687,10 @@ pub struct OptionsUi {
     /// (`update_pack_infos`) differs from the settings'.
     pack_reselected: bool,
     pub in_world: bool,
+    /// Whether the Options Touch Editor button is active here. The startup menu
+    /// leaves it false because no Game exists there to open the editor; the in-game
+    /// Options opens it over the title.
+    pub touch_editor_available: bool,
     /// AccessibilityOptionsScreen: the loaded world's experimental feature.
     pub minecart_improvements: bool,
     /// Scroll the selected language into the middle on the next layout.
@@ -809,6 +813,7 @@ impl Default for OptionsUi {
             pack_focus: Instant::now(),
             pack_reselected: false,
             in_world: false,
+            touch_editor_available: false,
             minecart_improvements: false,
             center_language: false,
             output: crate::gfx::EffectiveOutput::NONE,

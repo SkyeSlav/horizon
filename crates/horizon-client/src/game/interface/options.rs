@@ -302,6 +302,7 @@ impl Game<'_> {
         let ui = &mut self.ui.options;
         ui.open_at(!from_title && self.title.is_none(), page);
         ui.minecart_improvements = minecart_improvements;
+        ui.touch_editor_available = true;
         ui.languages = lang::available(&[&self.pack.source]);
         self.refresh_pack_lists();
         if direct {

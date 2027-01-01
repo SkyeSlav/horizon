@@ -131,7 +131,7 @@ impl Editor {
     /// D-pad jump/sneak slot, so the saved row is the one play reads. The
     /// first drag of a factory-spread or factory-repositioned button
     /// materializes its effective centre as the saved centre.
-    pub fn drag_to(&mut self, settings: &mut Settings, _aspect: f32, point: [f32; 2]) {
+    pub fn drag_to(&mut self, settings: &mut Settings, aspect: f32, point: [f32; 2]) {
         let Some((of, offset)) = self.drag else {
             return;
         };
@@ -145,7 +145,21 @@ impl Editor {
         match of {
             Selection::BuiltIn(c) => {
                 let slot = settings.slot(c);
+                // Factory top-row buttons on portrait surfaces: detect the
+                // exact factory state and shrink the size so the button does
+                // not grow on first drag.
+                let (factory_size, is_factory_top) = {
+                    let row = &settings.layouts[mode][slot];
+                    let is_factory_top = aspect < 1.0
+                        && row.center[1] == 0.055
+                        && row.size == 0.075
+                        && matches!(row.center[0], 0.42 | 0.46 | 0.50 | 0.54 | 0.58);
+                    (row.size, is_factory_top)
+                };
                 settings.layouts[mode][slot].center = centre;
+                if is_factory_top {
+                    settings.layouts[mode][slot].size = factory_size.min(aspect * 0.12);
+                }
             }
             Selection::Custom(i) => {
                 if let Some(button) = settings.custom_buttons.get_mut(i) {
@@ -198,6 +212,11 @@ impl Editor {
     /// Remove or restore a built-in: `HIDDEN`, or back to following the
     /// scheme. Customs have no visibility flag; deleting is 6b's verb, and
     /// [`Self::delete_custom`] covers a player's own button here.
+    ///
+    /// SHOWN overrides a scheme-hidden default: calling visible on a control
+    /// that is scheme-hidden will force it SHOWN, and toggling again forces
+    /// HIDDEN. The safeguard ensures at least one of Pause and Settings
+    /// remains visible.
     pub fn toggle_visible(&mut self, settings: &mut Settings) {
         if let Selection::BuiltIn(c) = self.selected {
             // Keep at least one of Pause and the Touch (Settings) button
@@ -208,16 +227,15 @@ impl Editor {
                 _ => None,
             };
             if let Some(other) = other
-                && settings.button_visibility[c as usize] != layout::HIDDEN
-                && settings.button_visibility[other as usize] == layout::HIDDEN
+                && settings.visible(c)
+                && !settings.visible(other)
             {
                 return;
             }
-            let flag = &mut settings.button_visibility[c as usize];
-            *flag = if *flag == layout::HIDDEN {
-                layout::FOLLOW_SCHEME
-            } else {
+            settings.button_visibility[c as usize] = if settings.visible(c) {
                 layout::HIDDEN
+            } else {
+                layout::SHOWN
             };
         }
     }
@@ -437,6 +455,82 @@ mod tests {
         assert_eq!(
             s.button_visibility[Control::Settings as usize],
             layout::HIDDEN
+        );
+    }
+
+    #[test]
+    fn show_overrides_a_scheme_hidden_default() {
+        // Settings defaults: Editor selected BuiltIn(Control::Offhand).
+        let mut s = Settings::default();
+        let mut e = Editor {
+            selected: Selection::BuiltIn(Control::Offhand),
+            ..Editor::default()
+        };
+        assert!(
+            !s.visible(Control::Offhand),
+            "Offhand is scheme-hidden by default when offhand_button is false"
+        );
+        e.toggle_visible(&mut s);
+        assert!(
+            s.visible(Control::Offhand),
+            "Offhand becomes visible after toggle"
+        );
+        assert_eq!(
+            s.button_visibility[Control::Offhand as usize],
+            layout::SHOWN,
+            "flag is now SHOWN"
+        );
+        e.toggle_visible(&mut s);
+        assert!(
+            !s.visible(Control::Offhand),
+            "Offhand is hidden again after second toggle"
+        );
+    }
+
+    #[test]
+    fn first_drag_of_a_factory_top_button_keeps_its_drawn_size() {
+        let mut s = Settings {
+            button_scale: 2.0,
+            ..Default::default()
+        };
+        let mut e = Editor {
+            selected: Selection::BuiltIn(Control::Chat),
+            ..Editor::default()
+        };
+        let effective = e
+            .placement(&s, 0.5, Selection::BuiltIn(Control::Chat))
+            .unwrap();
+        assert!(
+            (effective.size - 0.12).abs() < 0.001,
+            "effective size should be approx 0.12: got {:.3}",
+            effective.size
+        );
+        assert!(
+            e.begin_drag(&s, 0.5, effective.center),
+            "begin_drag should succeed"
+        );
+        e.drag_to(&mut s, 0.5, effective.center);
+        e.end_drag();
+        let after = e
+            .placement(&s, 0.5, Selection::BuiltIn(Control::Chat))
+            .unwrap();
+        assert!(
+            (after.size - effective.size).abs() < 0.001,
+            "size should be preserved after drag: {:.3} vs {:.3}",
+            after.size,
+            effective.size
+        );
+        assert!(
+            (after.center[0] - effective.center[0]).abs() < 0.001,
+            "centre x should be preserved: {:.3} vs {:.3}",
+            after.center[0],
+            effective.center[0]
+        );
+        assert!(
+            (after.center[1] - effective.center[1]).abs() < 0.001,
+            "centre y should be preserved: {:.3} vs {:.3}",
+            after.center[1],
+            effective.center[1]
         );
     }
 }

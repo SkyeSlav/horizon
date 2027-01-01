@@ -14,7 +14,7 @@ use horizon_client::hud::{HudBatch, rgba};
 use horizon_client::text::Text;
 use horizon_client::ui;
 use horizon_client_ui::touch::editor::{Editor, Selection};
-use horizon_client_ui::touch::{Mode, TouchControls};
+use horizon_client_ui::touch::{Control, Mode, TouchControls};
 
 #[derive(Default)]
 pub(super) struct TouchEditor {
@@ -63,10 +63,7 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|e| e.from_options)
         {
-            self.open_options_at(
-                self.title.is_some(),
-                horizon_client::options_ui::Page::Controls,
-            );
+            self.set_screen(Screen::Options);
         } else {
             self.set_screen(Screen::Playing);
         }
@@ -130,6 +127,26 @@ impl Game<'_> {
             .into_iter()
             .find(|(s, _, _)| *s == editor.selected)
             .map(|(_, name, visible)| {
+                // Built-in names translate; a player's own button keeps its name.
+                let name = match editor.selected {
+                    Selection::BuiltIn(c) => horizon_client::lang::get(match c {
+                        Control::Move => "horizon.touch.control.move",
+                        Control::Sprint => "horizon.touch.control.sprint",
+                        Control::Jump => "horizon.touch.control.jump",
+                        Control::Sneak => "horizon.touch.control.sneak",
+                        Control::Attack => "horizon.touch.control.attack",
+                        Control::Use => "horizon.touch.control.use",
+                        Control::Chat => "horizon.touch.control.chat",
+                        Control::Pause => "horizon.touch.control.pause",
+                        Control::Settings => "horizon.touch.control.settings",
+                        Control::Inventory => "horizon.touch.control.inventory",
+                        Control::Debug => "horizon.touch.control.debug",
+                        Control::Perspective => "horizon.touch.control.perspective",
+                        Control::Offhand => "horizon.touch.control.offhand",
+                        Control::Shield => "horizon.touch.control.shield",
+                    }),
+                    Selection::Custom(_) => name,
+                };
                 if visible {
                     name
                 } else {
@@ -140,13 +157,14 @@ impl Game<'_> {
                 }
             })
             .unwrap_or_default();
-        let scheme = Mode::SCHEMES
-            .iter()
-            .find(|&&(mode, split, _)| {
-                mode == self.touch_settings.mode && split == self.touch_settings.split_controls
-            })
-            .map(|&(_, _, label)| label)
-            .unwrap_or_default();
+        let scheme = horizon_client::lang::get(
+            match (self.touch_settings.mode, self.touch_settings.split_controls) {
+                (Mode::Crosshair, _) => "horizon.touch.scheme.crosshair",
+                (Mode::Tap, _) => "horizon.touch.scheme.tap",
+                (Mode::Dpad, false) => "horizon.touch.scheme.dpad_tap",
+                (Mode::Dpad, true) => "horizon.touch.scheme.dpad_crosshair",
+            },
+        );
         let title = Text::literal(format!("{name} · {scheme}"));
         let tw = atlas.font.width_text(&title);
         batch.text_styled(atlas, &title, ((w - tw) / 2.0).floor(), 6.0, u32::MAX, true);

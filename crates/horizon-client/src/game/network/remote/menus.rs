@@ -896,7 +896,14 @@ impl Game<'_> {
                 return;
             }
         }
+        let was_touch_editor = self.screen == Screen::TouchEditor;
         self.set_screen(Screen::Inventory);
+        if was_touch_editor && self.screen != Screen::TouchEditor {
+            // The container replaced the editor: save an unfinished drag
+            // and drop the editor state (a veto keeps both).
+            self.touch_editor_state = None;
+            self.save_touch_settings();
+        }
         self.capture(false);
         self.note_server_menu();
     }

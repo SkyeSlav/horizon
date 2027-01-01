@@ -831,13 +831,21 @@ impl OptionsUi {
                         tr("horizon.pages.open.controller"),
                         Act::Push(Page::Controller),
                     ),
-                    Some(button(
-                        0.0,
-                        0.0,
-                        150.0,
-                        tr("horizon.touch.editor"),
-                        Act::TouchEditor,
-                    )),
+                    Some({
+                        // The startup menu has no Game to open the editor in.
+                        let editor = button(
+                            0.0,
+                            0.0,
+                            150.0,
+                            tr("horizon.touch.editor"),
+                            Act::TouchEditor,
+                        );
+                        if self.touch_editor_available {
+                            editor
+                        } else {
+                            inactive(editor)
+                        }
+                    }),
                 ));
                 self.filter_option_rows(rows)
             }

@@ -547,6 +547,9 @@ impl Game<'_> {
         if self.dialog_open() {
             return "dialog";
         }
+        if self.screen == Screen::TouchEditor {
+            return "touch-editor";
+        }
         if self.title.is_some() {
             return "title";
         }
