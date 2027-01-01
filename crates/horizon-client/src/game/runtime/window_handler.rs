@@ -24,7 +24,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_blocks_key(&self, event: &winit::event::KeyEvent) -> bool {
-        if self.loading_overlay_preview_active() {
+        if self.loading_overlay_preview_blocks_input() {
             return true;
         }
         let keys = &self.loading_overlay_preview_input.keys;
@@ -38,7 +38,7 @@ impl Game<'_> {
 
     /// Takes input before the raw mod hooks or the screen beneath the overlay can see it.
     fn loading_overlay_preview_takes(&mut self, event: &WindowEvent) -> bool {
-        let active = self.loading_overlay_preview_active();
+        let active = self.loading_overlay_preview_blocks_input();
         if active {
             self.prepare_loading_overlay_preview_input();
         }
@@ -236,7 +236,7 @@ fn held_modifiers(
     }
 }
 
-/// Whether `idle` runs the frame itself instead of waiting for the window to be drawn.
+/// Whether `idle` runs a frame itself before returning to the window loop.
 /// Offscreen always does (the window is a prop). A normal window does when its last
 /// request drew nothing: an occluded or minimised window's compositor can stop
 /// delivering redraws altogether, and waiting would stop the ticks too — vanilla's
@@ -254,6 +254,14 @@ fn synthesizes_the_frame(
     offscreen || (!paced_by_split && !scripted && !drew)
 }
 
+/// A successful fallback must put the next paint back in the queue before
+/// `redraw_flow` consumes `frame_drawn`. Otherwise every frame depends on
+/// reaching idle again, which continuous Windows input can delay indefinitely
+/// without a pending paint for the menu redraw handler to service (#30712).
+fn requests_window_redraw(synthesized: bool, offscreen: bool, drew: bool) -> bool {
+    !offscreen && (!synthesized || drew)
+}
+
 impl Game<'_> {
     /// winit's `window_event`. The control socket and the pad menu call it too, with the
     /// input they make up.
@@ -264,6 +272,18 @@ impl Game<'_> {
         event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // Both winit and `idle` can start a frame. Measure the handler once
+        // at their common entry, including resizes before the second frame.
+        let _startup = match (self.frames, &event) {
+            (0, WindowEvent::RedrawRequested) => startup::quiet_step("window.first_redraw"),
+            (1, WindowEvent::RedrawRequested) => startup::quiet_step("window.second_redraw"),
+            (0 | 1, WindowEvent::Resized(_)) => startup::quiet_step("window.resize"),
+            _ => None,
+        };
+        let redraw = matches!(event, WindowEvent::RedrawRequested);
+        if redraw && let Some(timing) = &mut self.profile.perf.redraw {
+            timing.redraw(Instant::now(), origin == input_trace::InputOrigin::User);
+        }
         // A pointer a mod's screen moved (`set_pointer`) moves before this event is heard.
         self.apply_pointer_request(event_loop);
         let input = matches!(
@@ -277,6 +297,9 @@ impl Game<'_> {
             game.handle_window_event_as(event_loop, id, event, origin);
         });
         self.forget_stale_native_title_request();
+        if redraw && let Some(timing) = &mut self.profile.perf.redraw {
+            timing.finish_redraw(Instant::now());
+        }
     }
 
     pub(super) fn handle_window_event_as(
@@ -290,9 +313,11 @@ impl Game<'_> {
         // carry `WindowId::dummy()`.
         let ours = match &self.window {
             Some(w) => w.id() == id,
-            None => self.options.headless,
+            None => self.options.windowless(),
         };
-        if !ours {
+        if !ours
+            || (self.options.agent_session.is_some() && origin == input_trace::InputOrigin::User)
+        {
             return;
         }
         if let Some(modifiers) = held_modifiers(origin, self.unclaimed_window, &event) {
@@ -344,6 +369,23 @@ impl Game<'_> {
         if self.loading_overlay_preview_takes(&event) {
             return;
         }
+        if !locked
+            && let WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } = &event
+            && let PhysicalKey::Code(key) = event.physical_key
+            && self.trackpad_shortcut(
+                key,
+                self.focused
+                    && !*is_synthetic
+                    && !event.repeat
+                    && event.state == ElementState::Pressed,
+            )
+        {
+            return;
+        }
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && let PhysicalKey::Code(key) = event.physical_key
         {
@@ -391,6 +433,16 @@ impl Game<'_> {
             )
         {
             self.touch_yield();
+        }
+        // The session join question takes a finger on any platform: a player with a touch screen alone
+        // has no other way to answer it.
+        if let WindowEvent::Touch(touch) = &event
+            && self.route_session_join_touch(touch)
+        {
+            if !self.scripted_run() {
+                self.last_input = Instant::now();
+            }
+            return;
         }
         // Android only: part 11a promises no desktop change, so a
         // desktop touchscreen does not get the play controls.
@@ -468,6 +520,12 @@ impl Game<'_> {
             let mut canceled = false;
             self.native_mouse_button_pre(button, pressed, modifiers, &mut canceled);
             if canceled {
+                // Keep the raw button visible to physical queries, but a rejected
+                // press cannot share a gameplay mapping with a controller.
+                if pressed && let WindowEvent::MouseInput { button, .. } = &event {
+                    self.physical_buttons.remove(button);
+                }
+                self.note_button_cancel(origin, "mouse_button_pre", button, pressed);
                 return;
             }
         }
@@ -477,7 +535,11 @@ impl Game<'_> {
             self.mod_mappings_button(*button, *state == ElementState::Pressed);
         }
         let resized = matches!(event, WindowEvent::Resized(_));
-        self.handle_window_event_inner(event_loop, event);
+        if origin == input_trace::InputOrigin::User {
+            self.handle_window_event_inner(event_loop, event);
+        } else {
+            self.dispatch_window_event(event_loop, event, origin);
+        }
         if resized {
             self.notify_window_resize();
         }
@@ -577,6 +639,11 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        let _startup = if self.frames < 2 {
+            startup::quiet_step("window.idle")
+        } else {
+            None
+        };
         // A pointer a mod's screen moved (`set_pointer`) moves before the next frame.
         self.apply_pointer_request(event_loop);
         // This frame's draw has not answered yet; pacing falls back to asking (see
@@ -612,6 +679,9 @@ impl Game<'_> {
                 Ok(true) => event_loop.exit(),
                 Ok(false) => {
                     if let Some(window) = &self.window {
+                        if let Some(timing) = &mut self.profile.perf.redraw {
+                            timing.request(Instant::now());
+                        }
                         window.request_redraw();
                     }
                     // Yield between polls even when disk I/O is slow.
@@ -627,7 +697,7 @@ impl Game<'_> {
             return;
         }
         #[cfg(target_os = "android")]
-        if self.window.is_none() && !self.options.headless {
+        if self.window.is_none() && !self.options.windowless() {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
@@ -691,12 +761,13 @@ impl Game<'_> {
             return;
         }
         if let Some(w) = &self.window {
-            if synthesizes_the_frame(
+            let synthesized = synthesizes_the_frame(
                 self.options.offscreen,
                 self.options.paced_by_split,
                 self.has_scripted_frames(),
                 self.frame_drawn,
-            ) {
+            );
+            if synthesized {
                 // Offscreen frames don't wait for the window to be drawn: an
                 // occluded window (a locked macOS session) gets no redraws.
                 // A hidden window's own frames come from here too (`limit_frame`
@@ -708,10 +779,24 @@ impl Game<'_> {
                     WindowEvent::RedrawRequested,
                     input_trace::InputOrigin::Game,
                 );
-            } else {
+            }
+            if requests_window_redraw(synthesized, self.options.offscreen, self.frame_drawn)
+                && let Some(w) = &self.window
+            {
+                if let Some(timing) = &mut self.profile.perf.redraw {
+                    timing.request(Instant::now());
+                }
+                #[cfg(windows)]
+                if !self.captured
+                    && self.pad_in_menu()
+                    && !self.scripted_run()
+                    && let Some(hwnd) = hwnd(w)
+                {
+                    horizon_threads::system_menu::menu_redraw(hwnd, Instant::now());
+                }
                 w.request_redraw();
             }
-        } else if self.options.headless {
+        } else if self.options.windowless() {
             // The headless loop paces the frames itself (`run_headless`).
             self.handle_window_event(
                 event_loop,
@@ -736,6 +821,19 @@ impl Game<'_> {
         ));
     }
 
+    /// MouseHandler.onMove with the pointer grabbed, applied once per frame.
+    pub(super) fn play_mouse_motion(&mut self, event_loop: &dyn EventLoopCtl, x: f64, y: f64) {
+        if x != 0.0 || y != 0.0 {
+            self.pad_yield_to_desktop(event_loop);
+        }
+        self.note_input(
+            input_trace::InputOrigin::User,
+            input_trace::TraceKind::Motion { x, y },
+        );
+        self.mouse.on_move(0.0, 0.0, x, y, true, true);
+        self.last_input = Instant::now();
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn reset_android_frame_timing(&mut self) {
         self.previous = Instant::now();
@@ -754,6 +852,9 @@ impl ApplicationHandler for Game<'_> {
         if let Some(renderer) = &mut self.renderer {
             match renderer.resume_android_surface() {
                 Ok(window) => {
+                    if let Some(timing) = &mut self.profile.perf.redraw {
+                        timing.request(Instant::now());
+                    }
                     window.request_redraw();
                     self.window = Some(window);
                     self.reset_android_frame_timing();
@@ -767,10 +868,12 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
-        self.hidden_cursor = Some(event_loop.create_custom_cursor(
-            winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
-                .expect("the transparent cursor is a valid one-pixel image"),
-        ));
+        self.hidden_cursor = Some(
+            event_loop.create_custom_cursor(
+                winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
+                    .expect("the transparent cursor is a valid one-pixel image"),
+            ),
+        );
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
         let fullscreen = self.settings.fullscreen || self.options.fullscreen;
         let size = self.options.window_size.map(f64::from);
@@ -850,6 +953,84 @@ impl ApplicationHandler for Game<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Splitscreen's own focus events go to `window_input`: it minimizes its windows itself.
+        if matches!(event, WindowEvent::Focused(false))
+            && let Some(window) = self.window.as_ref().filter(|w| w.id() == id)
+        {
+            horizon_client::window::minimize_on_focus_lost(window);
+        }
+        let Some(timing) = &mut self.profile.perf.redraw else {
+            return self.window_input(event_loop, id, event);
+        };
+        let start = Instant::now();
+        let kind = match &event {
+            WindowEvent::RedrawRequested => return self.window_input(event_loop, id, event),
+            WindowEvent::CursorMoved { .. } => ("cursor_moved", true),
+            WindowEvent::CursorEntered { .. } => ("cursor_entered", true),
+            WindowEvent::CursorLeft { .. } => ("cursor_left", true),
+            WindowEvent::MouseInput { .. } => ("mouse_input", true),
+            WindowEvent::MouseWheel { .. } => ("mouse_wheel", true),
+            WindowEvent::KeyboardInput { .. } => ("keyboard_input", false),
+            WindowEvent::ModifiersChanged(_) => ("modifiers", false),
+            WindowEvent::Ime(_) => ("ime", false),
+            WindowEvent::Focused(_) => ("focused", false),
+            WindowEvent::Occluded(_) => ("occluded", false),
+            WindowEvent::Resized(_) => ("resized", false),
+            WindowEvent::Moved(_) => ("moved", false),
+            WindowEvent::ScaleFactorChanged { .. } => ("scale_factor", false),
+            WindowEvent::Touch(_) => ("touch", false),
+            _ => ("other_window", false),
+        };
+        timing.enter(start);
+        self.window_input(event_loop, id, event);
+        if let Some(timing) = &mut self.profile.perf.redraw {
+            timing.handler(kind.0, kind.1, start, Instant::now());
+        }
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        let Some(timing) = &mut self.profile.perf.redraw else {
+            return self.device_input(event_loop, event);
+        };
+        let start = Instant::now();
+        timing.enter(start);
+        let (kind, mouse) = match &event {
+            DeviceEvent::MouseMotion { .. } => ("raw_mouse_motion", true),
+            DeviceEvent::MouseWheel { .. } => ("raw_mouse_wheel", true),
+            DeviceEvent::Button { .. } => ("device_button", false),
+            DeviceEvent::Motion { .. } => ("device_axis", false),
+            _ => ("other_device", false),
+        };
+        self.device_input(event_loop, event);
+        if let Some(timing) = &mut self.profile.perf.redraw {
+            timing.handler(kind, mouse, start, Instant::now());
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(timing) = &mut self.profile.perf.redraw {
+            timing.begin_idle(Instant::now());
+        }
+        self.idle(event_loop);
+        if let Some(timing) = &mut self.profile.perf.redraw {
+            timing.end_idle(Instant::now());
+        }
+    }
+    /// The application is ending. On macOS, Quit (Cmd+Q) ends it through
+    /// applicationWillTerminate without a CloseRequested; vanilla's GLFW
+    /// window turns it into a window close, so Minecraft.stop saves the world.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.shut_down();
+    }
+}
+
+impl Game<'_> {
+    pub(super) fn window_input(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: WindowEvent,
+    ) {
         // ios: fingers drive the touch controls (game/interface/touch_input.rs).
         #[cfg(target_os = "ios")]
         if let WindowEvent::Touch(touch) = event {
@@ -886,7 +1067,7 @@ impl ApplicationHandler for Game<'_> {
         };
         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
         if let Some((event, modifiers)) = key
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
         {
             let name = match event.physical_key {
                 PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
@@ -915,7 +1096,7 @@ impl ApplicationHandler for Game<'_> {
             });
         }
     }
-    fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    fn device_input(&mut self, event_loop: &ActiveEventLoop, event: DeviceEvent) {
         #[cfg(target_os = "android")]
         if self.window.is_none() {
             return;
@@ -936,7 +1117,7 @@ impl ApplicationHandler for Game<'_> {
         // A composited view renders offscreen but its keyboard/mouse owner still
         // controls a visible native window. A headless offscreen run never does.
         if self.pending_save.is_none()
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
             && !self.scripted_run()
             && !self.unclaimed_window
             && self.captured
@@ -957,26 +1138,8 @@ impl ApplicationHandler for Game<'_> {
             if self.replay.playing() {
                 return;
             }
-            if x != 0.0 || y != 0.0 {
-                self.pad_yield_input(event_loop);
-            }
-            // MouseHandler.onMove with the pointer grabbed; applied once per frame.
-            self.note_input(
-                input_trace::InputOrigin::User,
-                input_trace::TraceKind::Motion { x, y },
-            );
-            self.mouse.on_move(0.0, 0.0, x, y, true, true);
-            self.last_input = Instant::now();
+            self.play_mouse_motion(event_loop, x, y);
         }
-    }
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.idle(event_loop);
-    }
-    /// The application is ending. On macOS, Quit (Cmd+Q) ends it through
-    /// applicationWillTerminate without a CloseRequested; vanilla's GLFW
-    /// window turns it into a window close, so Minecraft.stop saves the world.
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.shut_down();
     }
 }
 
@@ -1424,6 +1587,26 @@ mod tests {
         // frames it asked for.
         assert!(!synthesizes_the_frame(false, true, false, false));
         assert!(!synthesizes_the_frame(false, false, true, false));
+    }
+
+    #[test]
+    fn a_presented_fallback_requests_the_next_window_frame() {
+        // A missed native paint leaves idle driving the next frame. Once it
+        // presents, there must be a request before the next batch of input.
+        let mut drawn = true;
+        let mut idle = |offscreen, presented| {
+            let fallback = synthesizes_the_frame(offscreen, false, false, drawn);
+            if fallback {
+                drawn = presented;
+            }
+            let request = requests_window_redraw(fallback, offscreen, drawn);
+            event_loop::redraw_flow(&mut drawn, offscreen, Instant::now());
+            request
+        };
+        assert!(idle(false, false)); // Request a native paint that never arrives.
+        assert!(!idle(false, false)); // Still hidden.
+        assert!(idle(false, true)); // The fallback presented.
+        assert!(!idle(true, true)); // Offscreen never needs native paints.
     }
 
     #[test]

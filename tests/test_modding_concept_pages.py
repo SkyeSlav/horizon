@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -154,6 +155,49 @@ class ConceptPages(unittest.TestCase):
     def test_links_in_code_are_not_checked(self):
         text = "```markdown\n[example](missing.md)\n```\n\nInline `[x](gone.md)` code.\n"
         pages.validate(text, "concepts/parts/a-item.md", self.src, {})
+
+    def test_existing_targets_outside_the_book_are_not_linked_or_included(self):
+        src = self.src / "book"
+        src.mkdir()
+        (self.src / "outside.md").write_text("# Outside\n")
+        for text in ("[page](%2e%2e/outside.md)", "[ref]: <../outside.md>", "{{#include ../outside.md}}",
+                     "{{#rustdoc_include  ../outside.md}}", "{{#playground ../outside.md editable no_run}}",
+                     "{{#playpen ../outside.md}}", "{{#include ../outside.md extra}}"):
+            with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "outside the book"):
+                pages.validate(text, "chapter.md", src, {})
+
+    def test_file_directives_use_the_first_argument_and_the_original_path(self):
+        (self.src / "example.rs").write_text("// ANCHOR: demo\n// ANCHOR_END: demo\n")
+        (self.src / "folder").mkdir()
+        pages.validate("{{#include folder/../example.rs:demo}}", "chapter.md", self.src, {})
+        for prefix in ("example.rs/..", "folder/missing/../..", "missing/../folder/.."):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(AssertionError, "missing include"):
+                pages.validate("{{#include " + prefix + "/example.rs}}", "chapter.md", self.src, {})
+        for directive in ("include example.rs:demo extra", "rustdoc_include example.rs:1:2 extra",
+                          "playground example.rs editable no_run", "playpen example.rs ignore"):
+            with self.subTest(directive=directive):
+                pages.validate("{{#" + directive + "}}", "chapter.md", self.src, {})
+                missing = directive.replace("example.rs", "missing/../example.rs")
+                with self.assertRaisesRegex(AssertionError, "missing include"):
+                    pages.validate("{{#" + missing + "}}", "chapter.md", self.src, {})
+        (self.src / "absent.rs extra").touch()
+        with self.assertRaisesRegex(AssertionError, "missing include"):
+            pages.validate("{{#include absent.rs extra}}", "chapter.md", self.src, {})
+        with self.assertRaisesRegex(AssertionError, "unquoted filename"):
+            pages.validate('{{#include "example.rs"}}', "chapter.md", self.src, {})
+
+    def test_targets_are_checked_after_following_symlinks(self):
+        src = self.src / "book"
+        src.mkdir()
+        outside = self.src / "outside.md"
+        outside.write_text("# Outside\n")
+        try:
+            (src / "alias.md").symlink_to(outside)
+        except OSError as error:
+            self.skipTest(str(error))
+        for text in ("[link](alias.md)", "{{#include alias.md}}"):
+            with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "outside the book"):
+                pages.validate(text, "chapter.md", src, {})
 
     def test_list_indented_fences_hide_code_and_expose_following_prose(self):
         text = (
@@ -332,6 +376,26 @@ class ConceptPages(unittest.TestCase):
             path.write_text(f'<a href="{href}">x</a>')
             with self.assertRaisesRegex(AssertionError, error):
                 pages.check_html(output, self.src / "concepts/..")
+
+
+class BookIncludes(unittest.TestCase):
+    """The checked-in book: what a page or a hook note quotes is there and may be quoted."""
+
+    def test_every_page_quotes_what_the_book_accepts(self):
+        for page in sorted(pages.SRC.rglob("*.md")):
+            quotes = "\n".join(m[0] for m in pages.FILE_DIRECTIVE.finditer(page.read_text(encoding="utf-8")))
+            with self.subTest(page=page.name):
+                pages.validate(quotes, page.relative_to(pages.SRC).as_posix(), pages.SRC, {})
+
+    def test_every_hook_note_quotes_code_that_exists(self):
+        # Notes render as one chapter, reference/hook-notes.md, so their paths start there.
+        chapter = pages.SRC / "reference"
+        for hook in sorted((pages.ROOT / "crates/horizon-mod-vocab/src/hooks").glob("*.rs")):
+            for match in pages.FILE_DIRECTIVE.finditer(hook.read_text(encoding="utf-8")):
+                name, _, anchor = match[2].partition(":")
+                with self.subTest(hook=hook.name):
+                    anchors = re.findall(r"ANCHOR: (\S+)", (chapter / name).read_text(encoding="utf-8"))
+                    self.assertIn(anchor, anchors)
 
 
 if __name__ == "__main__":

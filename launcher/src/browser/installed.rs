@@ -71,7 +71,7 @@ impl Entry {
             ),
             SourceId::Horizon => (super::horizon::SITE, &[]),
             SourceId::CurseForge => (
-                super::curseforge::SITE,
+                horizon_addresses::CURSEFORGE,
                 &[
                     "minecraft/mc-mods",
                     "minecraft/modpacks",
@@ -144,6 +144,15 @@ fn readable_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Entry>
             kept
         })
         .collect())
+}
+
+/// A private run may read the selected build but must not repair the player's install.
+pub(crate) fn require_settled(home: &Path) -> Result<(), String> {
+    match home.join(transaction::PENDING).symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+        Ok(_) => Err(serde_json::json!({"kind":"state","error":"mod_install_pending"}).to_string()),
+    }
 }
 
 /// Launch and instance copy must never consume a half-published install.
@@ -425,6 +434,7 @@ pub fn install_reviewed_resource_pack(
         home,
         &|kind| kind.folder().expect("plan keeps folder kinds"),
         progress,
+        false,
     )
 }
 
@@ -492,6 +502,7 @@ pub fn install(
         home,
         &|kind| kind.folder().expect("plan keeps folder kinds"),
         progress,
+        false,
     )
 }
 
@@ -532,10 +543,13 @@ pub(super) fn put(
     home: &Path,
     folder: &dyn Fn(Kind) -> &'static str,
     progress: &dyn Fn(&str, f32),
+    check_fabric: bool,
 ) -> Result<Vec<Entry>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let mut installed = Installed::load(home)?;
     let mut done = Vec::new();
+    let mut staged = Vec::new();
+    let mut released = std::collections::HashSet::new();
     for step in steps {
         let p = &step.project;
         let old = installed.find(p.source, &p.id).cloned();
@@ -557,7 +571,9 @@ pub(super) fn put(
         let relative = format!("{folder_name}/{name}");
         let owner = installed.entries.iter().find(|e| e.file == relative);
         let ours = owner.is_some_and(|e| e.source == p.source && e.project == p.id);
-        if (owner.is_some() || home.join(&relative).exists()) && !ours {
+        if !ours
+            && (owner.is_some() || (!released.contains(&relative) && home.join(&relative).exists()))
+        {
             return Err(match owner {
                 Some(e) => format!(
                     "{relative} belongs to {}, installed from the browser.",
@@ -585,6 +601,7 @@ pub(super) fn put(
                 .try_exists()
                 .map_err(|e| e.to_string())?
                 && previous.as_ref() != Some(&disabled)
+                && !released.contains(&disabled)
             {
                 return Err(format!("{disabled}: {}", std::io::ErrorKind::AlreadyExists));
             }
@@ -619,14 +636,33 @@ pub(super) fn put(
             .entries
             .retain(|e| !(e.source == p.source && e.project == p.id));
         installed.entries.push(entry.clone());
-        installed.publish(
-            home,
-            previous.as_deref(),
-            Some((&target, &path)),
-            None,
-            false,
-        )?;
+        if check_fabric {
+            // Keep every download alive until we can check the final set of
+            // jars. A rejected add-on must not leave a dependency downgraded.
+            released.extend(previous.clone());
+            staged.push((stage, previous, target, path));
+        } else {
+            installed.publish(
+                home,
+                previous.as_deref(),
+                Some((&target, &path)),
+                None,
+                false,
+            )?;
+        }
         done.push(entry);
+    }
+    if !staged.is_empty() {
+        let changes: Vec<_> = staged
+            .iter()
+            .map(|(_, old, target, path)| FileChange {
+                old: old.as_deref(),
+                new: Some((target.as_str(), path.as_path())),
+                directory: false,
+            })
+            .collect();
+        super::java_instance::check_dependencies(home, &changes)?;
+        installed.publish_batch(home, &changes, None)?;
     }
     Ok(done)
 }
@@ -743,6 +779,8 @@ pub struct Offer {
     /// An older version, for a build the game refuses: the player goes back to it by that name.
     /// Update all and `mods update` leave it alone.
     pub back: bool,
+    /// An installed pin blocks the update. Show a note instead of an action.
+    pub held_by: Option<String>,
 }
 
 impl Offer {
@@ -752,7 +790,17 @@ impl Offer {
         Offer {
             number: version.number.clone(),
             back,
+            held_by: None,
         }
+    }
+
+    pub fn held_label(&self) -> Option<String> {
+        self.held_by.as_ref().map(|by| {
+            crate::i18n::trf(
+                "Held at {version} by {mod}",
+                &[("version", &self.number), ("mod", by)],
+            )
+        })
     }
 
     /// Its button.

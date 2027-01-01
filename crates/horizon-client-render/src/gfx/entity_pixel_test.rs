@@ -39,6 +39,7 @@ fn software_frame(
     view_proj: Mat4,
     sky: f32,
     size: [u32; 2],
+    glint: f32,
 ) -> std::result::Result<Frame, String> {
     let adapter = software_adapter()?;
     let mut required_limits = wgpu::Limits::default();
@@ -48,6 +49,8 @@ fn software_frame(
         .max(atlas_size[1]);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits,
+        required_features: oit::features(&adapter)
+            | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
         ..Default::default()
     }))
     .map_err(|error| format!("software Vulkan device request failed: {error}"))?;
@@ -115,9 +118,25 @@ fn software_frame(
         },
         lightmap.size(),
     );
+    // Give armour its own blue glint so accidentally using the item texture
+    // (the test atlas) produces visibly different pixels.
+    let armor = texture(
+        1,
+        1,
+        format,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    queue.write_texture(
+        armor.as_image_copy(),
+        &[0, 0, 255, 255],
+        wgpu::TexelCopyBufferLayout::default(),
+        armor.size(),
+    );
+    let armor_view = armor.create_view(&Default::default());
     let sampler = device.create_sampler(&Default::default());
     let mut globals = Globals::zeroed();
     globals.view_proj = view_proj.to_cols_array_2d();
+    globals.fog_ends[3] = glint;
     globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
     // Sky factor for `hdr_scene`. Zero keeps the older pixel tests on colour only.
     globals.hdr_light = [sky, sky, 1.0, 0.0];
@@ -166,7 +185,7 @@ fn software_frame(
             },
             wgpu::BindGroupEntry {
                 binding: 7,
-                resource: wgpu::BindingResource::TextureView(&atlas_view),
+                resource: wgpu::BindingResource::TextureView(&armor_view),
             },
         ],
     });
@@ -231,7 +250,19 @@ pub fn render(
     view_proj: Mat4,
     hdr: bool,
 ) -> std::result::Result<Vec<u8>, String> {
-    render_with_core(vertices, atlas_size, atlas, view_proj, hdr, None)
+    // The HDR mark pass is gone. Keep the existing fixture signature.
+    let _ = hdr;
+    render_with_core(vertices, atlas_size, atlas, view_proj, 0.0, None, &[])
+}
+
+/// As `render`, with a half-strength blue armour glint.
+pub fn render_with_armor_glint(
+    vertices: &[Vertex],
+    atlas_size: [u32; 2],
+    atlas: &[u8],
+    view_proj: Mat4,
+) -> std::result::Result<Vec<u8>, String> {
+    render_with_core(vertices, atlas_size, atlas, view_proj, 0.5, None, &[])
 }
 
 fn render_with_core(
@@ -239,13 +270,12 @@ fn render_with_core(
     atlas_size: [u32; 2],
     atlas: &[u8],
     view_proj: Mat4,
-    hdr: bool,
+    glint: f32,
     core: Option<(&crate::hud::HudAtlas, bool, bool)>,
+    dynamic_lights: &[[f32; 4]],
 ) -> std::result::Result<Vec<u8>, String> {
-    // The HDR mark pass is gone (the entity shader has no `fs_hdr_mark`): `hdr` changes nothing.
-    let _ = hdr;
     let _gpu = crate::gfx::test_gpu::lock();
-    let frame = software_frame(atlas_size, atlas, view_proj, 0.0, [SIZE, SIZE])?;
+    let frame = software_frame(atlas_size, atlas, view_proj, 0.0, [SIZE, SIZE], glint)?;
     let shader = frame
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -336,7 +366,8 @@ fn render_with_core(
             [1000.0; 6],
             [glam::Vec3::Y, glam::Vec3::Y],
             linear,
-        );
+        )
+        .with_dynamic_lights(dynamic_lights);
         let skin = posed.then(|| entity_skin::SkinFrame {
             jobs: vec![entity_skin::SkinJob {
                 dst: 0,
@@ -486,7 +517,7 @@ void main() {
     ];
     let check = |core, expected: [u8; 4]| {
         let out =
-            render_with_core(&vertices, [4, 1], &pixels, Mat4::IDENTITY, false, core).unwrap();
+            render_with_core(&vertices, [4, 1], &pixels, Mat4::IDENTITY, 0.0, core, &[]).unwrap();
         let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
         let got = &out[at..at + 4];
         for (got, want) in got.iter().zip(expected) {
@@ -502,6 +533,341 @@ void main() {
     check(Some((&atlas, true, false)), [160, 128, 128, 255]);
     // The same colours in a linear frame; alpha remains coverage.
     check(Some((&atlas, false, true)), [91, 56, 56, 255]);
+}
+
+#[test]
+#[ignore = "daily"]
+fn core_item_receives_dynamic_block_light_in_uv2() {
+    use horizon_assets::resource_source::{Resource, ResourceSource};
+    let vertex = r#"
+in vec3 Position;
+in ivec2 UV2;
+out vec2 light;
+void main() {
+    gl_Position = vec4(Position, 1.0);
+    light = vec2(UV2) / 255.0;
+}
+"#;
+    let fragment = r#"
+in vec2 light;
+out vec4 fragColor;
+void main() { fragColor = vec4(light, 0.0, 1.0); }
+"#;
+    let pack = ResourceSource::indexed(
+        [("item.vsh", vertex), ("item.fsh", fragment)]
+            .map(|(name, source)| {
+                (
+                    format!("assets/minecraft/shaders/core/{name}"),
+                    Resource::bytes(source.as_bytes().to_vec()),
+                )
+            })
+            .into_iter()
+            .collect(),
+    );
+    let mut atlas = crate::hud::HudAtlas::boot();
+    atlas.model_shaders =
+        core_models::ModelShaders::load(&pack, &ResourceSource::indexed(Default::default()));
+    // All four corners are one block from the source. Blue distinguishes a native fallback.
+    let mut vertices = [[-0.6, -0.8], [0.6, -0.8], [0.6, 0.8], [-0.6, 0.8]].map(|[x, y]| Vertex {
+        pos: [x, y, 0.5],
+        light: 0x2030,
+        color: u32::MAX,
+        glint_uv: [1.0, CORE_ITEM_QUAD],
+        ..Vertex::zeroed()
+    });
+    let pixel = |vertices: &[Vertex], lights: &[[f32; 4]]| {
+        let pixels = render_with_core(
+            vertices,
+            [1, 1],
+            &[0, 0, 255, 255],
+            Mat4::IDENTITY,
+            0.0,
+            Some((&atlas, false, false)),
+            lights,
+        )
+        .unwrap();
+        let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        pixels[at..at + 4].to_vec()
+    };
+    let torch = [[0.0, 0.0, 0.5, 14.0]];
+    assert_eq!(pixel(&vertices, &[]), [32, 48, 0, 255]);
+    assert_eq!(pixel(&vertices, &torch), [208, 48, 0, 255]);
+    for v in &mut vertices {
+        v.light = 0xf030;
+    }
+    assert_eq!(pixel(&vertices, &torch), [240, 48, 0, 255]);
+}
+
+/// `RenderPipelines.endPortal`: a pack's shader draws both, each with its own
+/// `PORTAL_LAYERS`, and reads `end_sky.png` and `end_portal.png` as whole, repeating textures.
+#[test]
+fn core_end_portal_draws_portals_and_gateways() {
+    use crate::block_entity_render::{END_GATEWAY_LAYER, END_PORTAL_LAYER};
+    use horizon_assets::resource_source::{Resource, ResourceSource};
+    let vertex = r#"
+layout(std140) uniform Projection {
+    mat4 ProjMat;
+};
+in vec3 Position;
+void main() { gl_Position = ProjMat * vec4(Position, 1.0); }
+"#;
+    // Alpha 0: vanilla's portal pipelines don't blend, so it must not show.
+    let fragment = r#"
+uniform sampler2D Sampler0;
+uniform sampler2D Sampler1;
+out vec4 fragColor;
+void main() {
+    float sky = texture(Sampler0, vec2(1.25, 0.5)).r;
+    float portal = texture(Sampler1, vec2(0.75, 0.5)).g;
+    fragColor = vec4(sky, portal, float(PORTAL_LAYERS) / 255.0, 0.0);
+}
+"#;
+    let pack = ResourceSource::indexed(
+        [("vsh", vertex), ("fsh", fragment)]
+            .map(|(stage, source)| {
+                (
+                    format!("assets/minecraft/shaders/core/rendertype_end_portal.{stage}"),
+                    Resource::bytes(source.as_bytes().to_vec()),
+                )
+            })
+            .into_iter()
+            .collect(),
+    );
+    let mut atlas = crate::hud::HudAtlas::boot();
+    atlas.width = 4;
+    atlas.height = 1;
+    for (name, u0) in [
+        ("environment/end_sky", 0.0),
+        ("entity/end_portal/end_portal", 0.5),
+    ] {
+        let rect = crate::hud::Rect {
+            u0,
+            v0: 0.0,
+            u1: u0 + 0.5,
+            v1: 1.0,
+            w: 2,
+            h: 1,
+        };
+        atlas.sprites.insert(name.into(), rect);
+    }
+    atlas.model_shaders =
+        core_models::ModelShaders::load(&pack, &ResourceSource::indexed(Default::default()));
+    let pixels = [200, 1, 1, 255, 10, 1, 1, 255, 1, 20, 1, 255, 1, 150, 1, 255];
+    for (layer, layers) in [(END_PORTAL_LAYER, 15), (END_GATEWAY_LAYER, 16)] {
+        let vertices = [[-0.6, -0.8], [0.6, -0.8], [0.6, 0.8], [-0.6, 0.8]].map(|[x, y]| Vertex {
+            pos: [x, y, 0.5],
+            layer,
+            ..Vertex::zeroed()
+        });
+        let core = Some((&atlas, false, false));
+        let out = match render_with_core(&vertices, [4, 1], &pixels, Mat4::IDENTITY, 0.0, core, &[])
+        {
+            Ok(out) => out,
+            Err(error) => return test_gpu::skip_or_fail(error),
+        };
+        let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        assert_eq!(out[at..at + 4], [200, 150, layers, 255]);
+    }
+}
+
+/// `RenderPipelines.item` with `ItemRenderPipelineVariant.TRANSLUCENT`: the pack's shader draws
+/// the translucent sheet's quads too, blended, in their place between the native ones, and in
+/// every stage of the improved transparency.
+#[test]
+fn core_item_draws_translucent_quads() {
+    use super::core_text::tests::{begin, read_half_floats, stage_group, target};
+    use horizon_assets::resource_source::{Resource, ResourceSource};
+    use wgpu::TextureFormat::{Depth32Float, Rgba8Unorm, Rgba16Float};
+    let vertex = "in vec3 Position;\nvoid main() { gl_Position = vec4(Position, 1.0); }\n";
+    let fragment = "out vec4 fragColor;\nvoid main() { fragColor = vec4(0.0, 1.0, 0.0, 0.5); }\n";
+    let pack = ResourceSource::indexed(
+        [("item.vsh", vertex), ("item.fsh", fragment)]
+            .map(|(name, source)| {
+                (
+                    format!("assets/minecraft/shaders/core/{name}"),
+                    Resource::bytes(source.as_bytes().to_vec()),
+                )
+            })
+            .into_iter()
+            .collect(),
+    );
+    let mut atlas = crate::hud::HudAtlas::boot();
+    atlas.model_shaders =
+        core_models::ModelShaders::load(&pack, &ResourceSource::indexed(Default::default()));
+    let _gpu = test_gpu::lock();
+    let frame = match software_frame([1, 1], &[255; 4], Mat4::IDENTITY, 0.0, [SIZE, SIZE], 0.0) {
+        Ok(frame) => frame,
+        Err(error) => return test_gpu::skip_or_fail(error),
+    };
+    let (device, queue) = (&frame.device, &frame.queue);
+    let quad = |[left, right]: [f32; 2], depth: f32, glint_uv: [f32; 2]| {
+        [[left, -1.0], [right, -1.0], [right, 1.0], [left, 1.0]].map(|[x, y]| Vertex {
+            pos: [x, y, depth],
+            layer: TRANSLUCENT_ITEM_OVERLAY,
+            color: u32::MAX,
+            normal: [0, 0, 127, 0],
+            glint_uv,
+            ..Vertex::zeroed()
+        })
+    };
+    // Far to near, as the batch sorts them: the pack's over the left half, a native one over the
+    // right half, the pack's again over the left half and over all.
+    let tagged = [1.0, CORE_ITEM_QUAD];
+    let vertices = [
+        quad([-1.0, 0.0], 0.2, tagged),
+        quad([0.0, 1.0], 0.3, [0.0; 2]),
+        quad([-1.0, 0.0], 0.4, tagged),
+        quad([-1.0, 1.0], 0.5, tagged),
+    ]
+    .concat();
+    let init = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let buffer = init(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX);
+    let indices: Vec<u32> = (0..4)
+        .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|corner| 4 * i + corner))
+        .collect();
+    let indices = init(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
+    // Stands for the native pipeline: opaque blue.
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn vertex(@location(0) at: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(at, 1.0);
+}
+@fragment fn fragment() -> @location(0) vec4<f32> { return vec4(0.0, 0.0, 1.0, 1.0); }"
+                .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        bind_group_layouts: &[Some(&frame.bindings)],
+        ..Default::default()
+    });
+    let native = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &ENTITY_ATTRIBUTES,
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut models = core_models::World::new(
+        device,
+        queue,
+        Rgba8Unorm,
+        &frame.atlas_texture,
+        &atlas,
+        (&frame.lightmap, &frame.sampler),
+    )
+    .expect("the pack's item pipelines");
+    let uniforms = core_models::Uniforms::new(
+        [0; 48],
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        [0.0; 4],
+        [1000.0; 6],
+        [glam::Vec3::Y; 2],
+        false,
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    models.prepare(queue, &mut encoder, &uniforms, None, 0, &[]);
+    models.prepare_translucent(0, &vertices);
+    let color = frame.color.create_view(&Default::default());
+    let depth = frame.depth.create_view(&Default::default());
+    {
+        let mut pass = begin(&mut encoder, &[&color], &depth, 0.0, false);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        models.draw_translucent(&mut pass, None, &native, &frame.group);
+    }
+    let pixels = readback(&frame, encoder).unwrap();
+    let row = (SIZE / 2 * SIZE) as usize;
+    let [left, right] = [SIZE / 4, SIZE * 3 / 4].map(|x| &pixels[(row + x as usize) * 4..][..3]);
+    for (got, want) in [(left, [0, 223, 0]), (right, [0, 128, 128])] {
+        assert!(
+            got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1),
+            "{got:?} instead of {want:?}"
+        );
+    }
+
+    if !test_gpu::require_support(oit::supported(device), "32-bit float blending") {
+        return;
+    }
+    // The last two overlap on the left: the far one shows through the near one's half, so the
+    // sum is ordinary blending's. Without the transmittance stage both would show whole.
+    models.prepare_translucent(2, &vertices[8..]);
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    let [bounds, first, second] = [oit::BOUNDS_FORMAT, Rgba16Float, Rgba16Float]
+        .map(|format| target(device, SIZE, format, usage).create_view(&Default::default()));
+    let sum = target(
+        device,
+        SIZE,
+        Rgba16Float,
+        usage | wgpu::TextureUsages::COPY_SRC,
+    );
+    let sum_view = sum.create_view(&Default::default());
+    let projection = Mat4::perspective_rh(1.0, 1.0, 100.0, 0.05);
+    let terms = init(
+        bytemuck::cast_slice(&[projection.z_axis.z, projection.w_axis.z, 0.0, 0.0]),
+        wgpu::BufferUsages::UNIFORM,
+    );
+    let layouts = oit::stage_layouts(device);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    use oit::Stage;
+    for (stage, targets, inputs) in [
+        (Stage::DepthBounds, vec![&bounds], vec![]),
+        (Stage::Transmittance, vec![&first, &second], vec![&bounds]),
+        (
+            Stage::Accumulate,
+            vec![&sum_view],
+            vec![&bounds, &first, &second],
+        ),
+    ] {
+        let group = stage_group(device, &layouts[stage as usize], &terms, &inputs);
+        let bounds_stage = stage == Stage::DepthBounds;
+        let mut pass = begin(&mut encoder, &targets, &depth, 0.0, bounds_stage);
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.set_bind_group(2, &group, &[]);
+        models.draw_translucent(&mut pass, Some(stage), &native, &frame.group);
+    }
+    let pixels = read_half_floats(device, queue, encoder, &sum);
+    for (x, want) in [(SIZE / 4, 0.75), (SIZE * 3 / 4, 0.5)] {
+        let got = &pixels[(row + x as usize) * 4..][..4];
+        assert!(
+            got.iter()
+                .zip([0.0, want, 0.0, want])
+                .all(|(g, w)| (g - w).abs() < 0.005),
+            "{got:?} accumulated instead of {want}"
+        );
+    }
 }
 
 /// Inputs for one offscreen prepared instance. Fields stay named so the draw is not a long argument list.
@@ -537,7 +903,7 @@ pub fn render_instance(draw: PreparedInstanceDraw<'_>) -> std::result::Result<Ve
         atlas,
         view_proj,
     } = draw;
-    let frame = software_frame(atlas_size, atlas, view_proj, 0.0, [SIZE, SIZE])?;
+    let frame = software_frame(atlas_size, atlas, view_proj, 0.0, [SIZE, SIZE], 0.0)?;
     let models = super::prepared_model::PreparedModels::create(
         &frame.device,
         &reuse::Reuse::default(),
@@ -879,6 +1245,7 @@ pub fn render_hud(
         Mat4::IDENTITY,
         0.0,
         size,
+        0.0,
     )?;
     let sampler = frame.device.create_sampler(&Default::default());
     let mut hud = crate::hud::HudRenderer::new(
@@ -974,6 +1341,46 @@ mod instance_run {
     }
 }
 
+/// Both halves span two texels at the far end of the atlas, opaque then transparent.
+/// The boundary passes 1/128 screen pixel below the middle row's centre on the left,
+/// and as far above it on the right. Absolute f32 atlas UVs round both to the same value.
+#[test]
+#[ignore = "daily"]
+fn held_item_keeps_both_sides_of_a_texel_edge_in_a_large_atlas() {
+    const ROWS: u32 = 16_384;
+    let mut atlas = vec![0; ROWS as usize * 4];
+    let opaque = (ROWS as usize - 2) * 4;
+    atlas[opaque..opaque + 4].fill(255);
+    let mut hand = Vec::new();
+    for (x, offset) in [(-1.0, 1.0 / 128.0), (0.0, -1.0 / 128.0)] {
+        let top = 1.0 - (0.5 + offset) * 2.0 / SIZE as f32;
+        let v = 1.0 - 2.0 / ROWS as f32;
+        hand.extend(
+            [
+                (x, top - 2.0, 1.0),
+                (x + 1.0, top - 2.0, 1.0),
+                (x + 1.0, top, v),
+                (x, top, v),
+            ]
+            .map(|(x, y, v)| Vertex {
+                pos: [x, y, 0.5],
+                uv: [0.5, v],
+                layer: 0,
+                color: u32::MAX,
+                light: 0xf0f0,
+                normal: crate::mesher::CULL_BACK,
+                glint_uv: [0.0; 2],
+            }),
+        );
+    }
+    let mut batch = entity_batch::EntityBatch::default();
+    batch.update(&[], &[], &hand, &[], false);
+    batch.set_hand_uv_origins(batch.combined.len());
+    let pixels = render(&batch.combined, [1, ROWS], &atlas, Mat4::IDENTITY, false).unwrap();
+    let blue = |x| pixels[((SIZE / 2 * SIZE + x) * 4 + 2) as usize];
+    assert_eq!([blue(SIZE / 4), blue(SIZE * 3 / 4)], [255, 0]);
+}
+
 #[cfg(test)]
 /// Two quads over the left and right halves, sampling one texel, drawn as the hand draws them:
 /// vanilla's pipeline, with `ranges` of their vertices shaded by the pipeline whose file is
@@ -987,7 +1394,7 @@ fn hand_halves(texel: [u8; 4], shader: &str, ranges: &[std::ops::Range<u32>]) ->
         mod_api::WorldDepth::Tested,
     )];
     let set = Pipelines::build(&registered, 1, |_| Ok(shader.to_owned())).unwrap();
-    let frame = software_frame([1, 1], &texel, Mat4::IDENTITY, 1.0, [SIZE, SIZE]).unwrap();
+    let frame = software_frame([1, 1], &texel, Mat4::IDENTITY, 1.0, [SIZE, SIZE], 0.0).unwrap();
     let vertices: Vec<Vertex> = [[-1.0, 0.0], [0.0, 1.0]]
         .into_iter()
         .flat_map(|[left, right]| {

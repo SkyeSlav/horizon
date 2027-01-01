@@ -587,6 +587,34 @@ fn a_hook_fits_when_it_gains_an_argument_and_not_when_a_named_one_is_retyped() {
 }
 
 #[test]
+fn an_old_table_recovers_only_matching_versions_from_its_original_sdk() {
+    let original = base().build();
+    let mut target = base();
+    target.hooks[0].contract.version = 2;
+    let newer = target.build();
+    let plain = uses([("src/lib.rs", MOD)], &manifest(&["registries"]), &original).unwrap();
+    let mut table = plain.table("original");
+    assert!(!table.needs_hook_history(&original));
+    assert!(table.needs_hook_history(&newer));
+    let mut wrong = original.clone();
+    wrong
+        .hooks
+        .iter_mut()
+        .find(|h| h.id == "hook:player_logged_in")
+        .unwrap()
+        .hash = "other".into();
+    table.restore_hook_versions(&wrong);
+    assert!(table.needs_hook_history(&newer));
+    table.restore_hook_versions(&original);
+    assert!(!table.needs_hook_history(&newer));
+    table.restore_hook_versions(&newer);
+    assert_eq!(
+        words(fits(&table.entries, &newer)),
+        ["the hook `player_logged_in` is now version 2; this mod names version 1"]
+    );
+}
+
+#[test]
 fn a_hook_version_counts_only_when_the_manifest_names_one() {
     let mut target = base();
     target.hooks[0].contract.version = 2;
@@ -1324,14 +1352,18 @@ fn a_union_literal_is_not_a_full_build() {
     assert_eq!(entry(&uses, "type:Bits").built, Some(Built::Base));
 }
 
-fn unbuildable_settings() -> Surface {
+fn unbuildable() -> Pieces {
     let mut target = wider();
     target.replace_type(settings_type(
         &[("height", "i32")],
         &["Clone", "Default"],
         false,
     ));
-    target.build()
+    target
+}
+
+fn unbuildable_settings() -> Surface {
+    unbuildable().build()
 }
 
 #[test]
@@ -1724,6 +1756,61 @@ fn a_variant_of_the_files_own_enum_builds_no_api_struct() {
         )]),
         Some(Built::Base)
     );
+}
+
+#[test]
+fn a_variant_of_an_api_enum_builds_no_api_struct_of_its_name() {
+    let mut pieces = wider();
+    pieces
+        .types
+        .push(api_enum("type:Payload", &["Settings", "Pos"]));
+    let built = |source: &str| {
+        let mut surface = wider();
+        surface
+            .types
+            .push(api_enum("type:Payload", &["Settings", "Pos"]));
+        surface.types.push(api_enum("type:Kind", &["Settings"]));
+        entry(&scan_on(surface, source), "type:Settings").built
+    };
+    for source in [
+        "fn g(p: Payload, s: &Settings) { if let Payload::Settings(t) = p {} }",
+        "fn g(p: Payload, s: &Settings) { let q = mod_api::Payload::Settings; }",
+        "fn g(s: &Settings) -> Payload { Payload::Settings { height: 1 } }",
+        "fn g(s: &Settings) -> mod_api::Payload { mod_api::Payload::Settings { height: 1 } }",
+        // Imported by name, whatever else a macro of the mod's may define.
+        "use mod_api::{Payload, Settings};\nuse Dir::*;\nenum Dir { Up }\nmacro_rules! m { () => {} }\nfn g(s: &Settings) -> Payload { drop(vec![Up]); Payload::Settings { height: 1 } }",
+    ] {
+        assert_eq!(built(source), Some(Built::None), "{source}");
+    }
+    // The struct itself, another owner, or a name the mod gives to something else: the API's.
+    for source in [
+        "fn g(p: Payload) { let q = Payload::Settings; let s = Settings { height: 1 }; }",
+        "fn g(s: &Settings) { let s = Other::Settings { height: 1 }; }",
+        "macro_rules! m { () => {} }\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
+        "use mod_api as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
+        // Through a module of any kind, the enum may be another.
+        "fn g(s: &Settings) { let s = nested::Payload::Settings { height: 1 }; }",
+        "fn g(s: &Settings) { let s = mod_api::nested::Payload::Settings { height: 1 }; }",
+        "fn g(s: &Settings) { let s = ::Payload::Settings { height: 1 }; }",
+        // Under an import by name: a glob that may bring macros, an enum whose name normalises
+        // to the API's (the Kelvin sign is a `K`), and a module a macro makes.
+        "use mod_api::{Payload, Settings};\nuse ::Dir::*;\nenum Dir { Up }\nfn g(s: &Settings) { drop(vec![1]); Payload::Settings { height: 1 }; }",
+        "use mod_api::{Kind, Settings};\nfn g(s: &Settings) { enum \u{212a}ind { Settings { height: i32 } } Kind::Settings { height: 1 }; }",
+        "use mod_api::{Payload, Settings};\nmacro_rules! m { () => { mod Payload { pub struct Other; } } }\nfn g(s: &Settings) { m!(); Payload::Settings { height: 1 }; }",
+        "extern crate dep as Payload;\nfn g(s: &Settings) { let s = Payload::Settings { height: 1 }; }",
+    ] {
+        assert_eq!(built(source), Some(Built::Full), "{source}");
+    }
+    // So the mod still fits once the struct can no longer be built.
+    let uses = scan_on(
+        pieces,
+        "fn g(p: Payload, s: &Settings) { if let Payload::Settings(t) = p {} }",
+    );
+    let mut target = unbuildable();
+    target
+        .types
+        .push(api_enum("type:Payload", &["Settings", "Pos"]));
+    assert_eq!(fits(uses.entries(), &target.build()), Fit::Fits);
 }
 
 #[test]
@@ -2537,4 +2624,34 @@ fn a_used_call_is_told_by_its_owner_too() {
     ] {
         assert!(!uses.may_use(unused), "{unused}");
     }
+}
+
+#[test]
+fn a_batch_keeps_verdicts_in_package_order_and_does_not_share_errors() {
+    let uses = scan(MOD);
+    let mut target = base();
+    target.traits[1].methods.clear();
+    let mut broken = uses.table("old");
+    broken
+        .entries
+        .retain(|entry| entry.id == "method:ServerHost::give_item");
+    let mut clean = uses.table("old");
+    clean
+        .entries
+        .retain(|entry| entry.id == "capability:registries");
+    assert!(!clean.entries.is_empty());
+    assert_eq!(
+        fits_batch(
+            [&broken.entries, &clean.entries],
+            &target.build(),
+            &BTreeMap::new(),
+        ),
+        [
+            Fit::DoesNotFit(vec![misfit(
+                "method:ServerHost::give_item",
+                Change::Removed
+            )]),
+            Fit::Fits
+        ]
+    );
 }

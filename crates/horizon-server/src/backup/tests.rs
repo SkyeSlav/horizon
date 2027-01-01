@@ -13,6 +13,126 @@ fn names_sort_by_time() {
 }
 
 #[test]
+fn the_newest_automatic_backup_has_an_age() {
+    let dir = std::env::temp_dir().join(format!("horizon-backup-age-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(DIR)).unwrap();
+    std::fs::write(dir.join(config::FILE), "").unwrap();
+    let config = Config::load(&dir).unwrap();
+    let secs = std::time::Duration::from_secs;
+    let made = SystemTime::UNIX_EPOCH + secs(1_792_000_000);
+    let put = |name: String| std::fs::write(dir.join(DIR).join(name), "").unwrap();
+    assert_eq!(auto_age(&dir, &config, made), None);
+    // A backup made by hand, however new, is not the automatic one.
+    put(file_name(made + secs(500), None).unwrap());
+    assert_eq!(auto_age(&dir, &config, made), None);
+    // Neither is a folder with such a name, alone or beside an older backup.
+    std::fs::create_dir(dir.join(DIR).join("2099-01-01_00-00-00-auto.zip")).unwrap();
+    assert_eq!(auto_age(&dir, &config, made), None);
+    put(auto_name(made));
+    put(auto_name(made - secs(86_400)));
+    assert_eq!(auto_age(&dir, &config, made + secs(7200)), Some(secs(7200)));
+    // The clock was set back.
+    assert_eq!(auto_age(&dir, &config, made - secs(60)), Some(secs(0)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_new_backup_clears_the_ones_that_were_cut_off() {
+    let dir = std::env::temp_dir().join(format!("horizon-backup-part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(DIR)).unwrap();
+    std::fs::write(dir.join(config::FILE), "").unwrap();
+    let config = Config::load(&dir).unwrap();
+    let day = std::time::Duration::from_secs(25 * 60 * 60);
+    let put = |name: &str, age| {
+        let file = File::create(dir.join(DIR).join(name)).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    };
+    put("2026-10-14_17-46-40-auto.zip.part", day);
+    // Another process may still write this one, and that one is not a backup's.
+    put(
+        "2026-10-15_17-46-40-auto.zip.part",
+        std::time::Duration::ZERO,
+    );
+    put("mine.zip.part", day);
+    // A backup's name takes no dot.
+    put("2026-10-14_17-46-40-notes.txt.zip.part", day);
+    create(&dir, &config, "2026-10-16_17-46-40-auto.zip").unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(dir.join(DIR))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "2026-10-14_17-46-40-notes.txt.zip.part",
+            "2026-10-15_17-46-40-auto.zip.part",
+            "2026-10-16_17-46-40-auto.zip",
+            "mine.zip.part"
+        ]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn exact_backup_name_wins_over_zip_extension_shorthand() {
+    // list_in orders names descending, so the double extension sorts first.
+    let mut backups = [
+        "world.zip.zip",
+        "world.zip",
+        "single.zip",
+        "2026-11-02_00-00-00-snapshot.zip",
+        "2026-11-01_00-00-00-snapshot.zip",
+    ]
+    .map(|name| Backup {
+        name: name.into(),
+        bytes: 1,
+    });
+    let where_ = "backups/";
+    assert_eq!(find_in(&backups, where_, "world").unwrap(), "world.zip");
+    assert_eq!(
+        find_in(&backups, where_, "world.zip.zip").unwrap(),
+        "world.zip.zip"
+    );
+    // An extensionless shorthand still works even if the name contains a dot.
+    assert_eq!(
+        find_in(&backups[..1], where_, "world.zip").unwrap(),
+        "world.zip.zip"
+    );
+    assert_eq!(find_in(&backups, where_, "sing").unwrap(), "single.zip");
+    assert!(find_in(&backups, where_, "2026-11").is_err());
+    assert_eq!(
+        find_in(&backups, where_, "snapshot").unwrap(),
+        "2026-11-02_00-00-00-snapshot.zip"
+    );
+    assert!(find_in(&backups, where_, "missing").is_err());
+    assert!(find_in(&backups, where_, " ").is_err());
+
+    // A precise filename must win, regardless of iteration order.
+    assert_eq!(find_in(&backups, where_, "world.zip").unwrap(), "world.zip");
+    backups.swap(0, 1);
+    assert_eq!(find_in(&backups, where_, "world.zip").unwrap(), "world.zip");
+}
+
+#[test]
+fn a_directory_error_after_a_readable_file_stops_the_backup_walk() {
+    let dir = std::env::temp_dir().join(format!("horizon-backup-entry-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("level.dat"), b"level").unwrap();
+    let entries = std::fs::read_dir(&dir)
+        .unwrap()
+        .chain([Err(io::Error::other("directory read failed"))]);
+    let mut files = Vec::new();
+    let error = list_entries(&dir, "world", &mut files, entries).unwrap_err();
+    assert!(error.contains(&dir.display().to_string()), "{error}");
+    assert!(error.contains("directory read failed"), "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn files_compressed_at_once_are_the_worlds_files_in_order() {
     let dir = std::env::temp_dir().join(format!(
         "horizon-server-backup-parallel-{}",

@@ -113,7 +113,10 @@ fn builtin_has_item_capability(
     pos: [i32; 3],
     side: Option<Direction>,
 ) -> bool {
-    if super::is_composter(block_name) {
+    if super::is_composter(horizon_client::block_entity_types::acts_as(
+        block_name,
+        registry.template(block_name),
+    )) {
         let has_level = registry
             .state(engine_state)
             .and_then(|s| s.properties.get("level"))
@@ -157,23 +160,23 @@ impl Game<'_> {
                 | BlockEntity::EndPortal,
             ) => false,
             Some(entity) if !entity.slots().is_empty() => true,
-            _ => matches!(
-                self.res
-                    .facts()
-                    .get(self.world.block(pos.0, pos.1, pos.2))
-                    .name
-                    .as_ref(),
-                "minecraft:composter" | "minecraft:decorated_pot"
-            ),
+            _ => {
+                let state = self.world.block(pos.0, pos.1, pos.2);
+                let name = &*self.res.facts().get(state).name;
+                name == "minecraft:decorated_pot"
+                    || super::is_composter(horizon_client::block_entity_types::acts_as(
+                        name,
+                        self.pack.assets.registry.template(name),
+                    ))
+            }
         }
     }
     /// `HopperBlockEntity.inventoryFull`: every slot holds exactly a full item stack.
     pub(super) fn hopper_is_stacked(&self, view: &View) -> bool {
         let c = self.containers();
-        (0..view.len()).all(|slot| {
-            c.get(view, slot)
-                .is_some_and(|stack| stack.count == c.max_stack(stack))
-        })
+        view.parts
+            .iter()
+            .all(|&part| c.part_is_full(part, |count, limit| count == limit))
     }
     /// `DropperBlock.dispenseFrom`: always commit a storage attempt, including refusal.
     /// Accepted source removal precedes root-commit callbacks that can re-enter the source.
@@ -647,6 +650,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Parts;
     use super::*;
     use horizon_client::containers::ModContainer;
     use horizon_core::geometry::Direction;
@@ -654,7 +658,7 @@ mod tests {
 
     fn view(kind: Kind, slots: usize) -> View {
         View {
-            parts: vec![((0, 0, 0), slots)],
+            parts: Parts::One(((0, 0, 0), slots)),
             kind,
             container: (kind == Kind::Mod).then(|| {
                 Arc::new(ModContainer {
@@ -995,7 +999,7 @@ mod tests {
         mod_container.faces[Direction::Up as usize] = vec![2, 0];
         mod_container.faces[Direction::North as usize] = vec![0];
         let custom = View {
-            parts: vec![((5, 64, 9), 4)],
+            parts: Parts::One(((5, 64, 9), 4)),
             kind: Kind::Mod,
             container: Some(Arc::new(mod_container)),
         };
@@ -1036,7 +1040,7 @@ mod tests {
         let right = (10, 64, 20);
         let left = (11, 64, 20);
         let double = View {
-            parts: vec![(right, 27), (left, 27)],
+            parts: Parts::Two([(right, 27), (left, 27)]),
             kind: Kind::Generic,
             container: None,
         };

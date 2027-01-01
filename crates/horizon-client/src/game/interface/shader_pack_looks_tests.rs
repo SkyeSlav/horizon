@@ -2,7 +2,7 @@
 //! offscreen renderer: what its arenas hold of a section, read back, is what the mesher handed
 //! over.
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
-use crate::game::native_hooks::particle_count_tests::frame_scene;
+use crate::game::native_hooks::particle_count_tests::{frame_event_loop, frame_scene_on};
 use horizon_client::chunk::Chunk;
 use horizon_client::mesher::{Mesher, SectionMesh};
 use std::time::Duration;
@@ -27,7 +27,7 @@ fn pack(shadow: bool) -> horizon_shader_api::Report {
     check(&Pack::from_files(files.into_iter().collect()).unwrap()).unwrap()
 }
 
-fn install(game: &mut super::Game<'_>, shadow: bool) {
+pub(in crate::game) fn install(game: &mut super::Game<'_>, shadow: bool) {
     let renderer = game.renderer.as_mut().unwrap();
     let pack = (
         pack(shadow),
@@ -52,7 +52,7 @@ fn mesh(game: &super::Game<'_>, sy: i32) -> SectionMesh {
         nether_shading: false,
         shader_pack_lighting: false,
         separate_ao: false,
-        shader_pack: false,
+        shader_pack: game.renderer.as_ref().unwrap().shader_pack_kind() == Some("iris"),
         looks: s.looks,
         assets: &context.assets,
         render: &context.render,
@@ -76,7 +76,7 @@ fn mesh(game: &super::Game<'_>, sy: i32) -> SectionMesh {
 }
 
 /// A frame drawn, after the game's own work before it (the pack's inputs).
-fn frame(game: &mut super::Game<'_>) {
+pub(in crate::game) fn frame(game: &mut super::Game<'_>) {
     game.render_and_flip(Duration::from_secs_f64(1.0 / 60.0))
         .unwrap();
 }
@@ -112,8 +112,20 @@ fn held_as_handed(game: &mut super::Game<'_>, key: (i32, i32, i32), case: &str) 
 
 /// The offscreen game with a section of stone, water, glass, a torch and a lantern, whose
 /// uploads the renderer keeps copies of: the event loop holding the window, and the section.
-fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
-    let event_loop = frame_scene(game);
+pub(in crate::game) fn scene(
+    game: &mut super::Game<'_>,
+) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
+    let event_loop = frame_event_loop();
+    let key = scene_on(game, &event_loop);
+    (event_loop, key)
+}
+
+/// [`scene`] in a window of `event_loop`.
+pub(in crate::game) fn scene_on(
+    game: &mut super::Game<'_>,
+    event_loop: &winit::event_loop::EventLoop<()>,
+) -> (i32, i32, i32) {
+    frame_scene_on(game, event_loop);
     for x in -1..=1 {
         for z in -1..=1 {
             let mut chunk = Chunk::empty(x, z);
@@ -143,14 +155,76 @@ fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32,
     game.world.set(12, 63, 10, lantern).unwrap();
     let sy = (62 - game.world.bottom_y()).div_euclid(16);
     game.renderer.as_mut().unwrap().keep_capture_copies(true);
-    (event_loop, (0, sy, 0))
+    (0, sy, 0)
 }
 
 /// Section `key` meshed as the game asks now, uploaded, and a frame drawn.
-fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
+pub(in crate::game) fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
     let mesh = mesh(game, key.1);
     game.renderer.as_mut().unwrap().upload(key, &mesh);
     frame(game);
+}
+
+/// A material can read each block's own UVs. Switching either way must also retire
+/// the section already uploaded, even when the pack needs no separate quad looks.
+#[test]
+#[ignore = "daily"]
+fn native_material_preserves_block_faces_across_pack_switches() {
+    use horizon_client::mesher::packed;
+
+    let name =
+        "game::shader_pack_looks_tests::native_material_preserves_block_faces_across_pack_switches";
+    if run_fresh_cases(name, "HORIZON_TEST_GREEDY_MATERIAL", &["1"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let (_event_loop, key) = scene(game);
+        game.settings.horizon.greedy_meshing = true;
+        game.settings.smooth_lighting = false;
+        game.settings.biome_blend = 0;
+        game.apply_settings();
+        let brick = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:bricks")
+            .unwrap();
+        let y = game.world.bottom_y() + key.1 * 16 + 6;
+        for x in 4..12 {
+            for z in 4..12 {
+                game.world.set(x, y, z, brick).unwrap();
+            }
+        }
+        let top_faces = |game: &super::Game<'_>| {
+            // Exercise the compact mesher even on software adapters without flat draws.
+            // Upload only the renderer's actual layout in `upload`.
+            let previous = packed::packing();
+            packed::pack_quads(true);
+            let section = mesh(game, key.1);
+            packed::pack_quads(previous);
+            section
+                .solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|quad| quad.iter().all(|v| v.pos[1] == 7.0))
+                .count()
+        };
+        frame(game);
+        assert_eq!(top_faces(game), 1);
+        upload(game, key);
+        assert!(game.renderer.as_ref().unwrap().has_section(key));
+        install(game, false);
+        frame(game);
+        assert!(!game.renderer.as_ref().unwrap().has_section(key));
+        assert_eq!(top_faces(game), 64);
+        upload(game, key);
+        assert!(game.renderer.as_ref().unwrap().has_section(key));
+        game.renderer.as_mut().unwrap().drop_shader_packs();
+        frame(game);
+        assert!(!game.renderer.as_ref().unwrap().has_section(key));
+        assert_eq!(top_faces(game), 1);
+    });
 }
 
 /// The game takes up the looks a frame or two after the pack asks for them, and meshes again:
@@ -542,5 +616,113 @@ fn sections_without_looks_are_dropped_when_looks_turn_on() {
         assert!(game.streaming.looks, "the game meshes with looks");
         upload(game, key);
         held_as_handed(game, key, "meshed again with looks");
+    });
+}
+
+/// Only packs that draw solid terrain in the main view or the shadow map need
+/// individual solid faces. Translucent faces keep their sources through every switch.
+#[test]
+#[ignore = "daily"]
+fn iris_terrain_passes_restore_individual_faces_and_sources() {
+    use horizon_client::mesher::packed;
+    use horizon_shaders::{Macros, Pack, read_properties};
+
+    let name =
+        "game::shader_pack_looks_tests::iris_terrain_passes_restore_individual_faces_and_sources";
+    if run_fresh_cases(name, "HORIZON_TEST_GREEDY_IRIS", &["1"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let (_event_loop, key) = scene(game);
+        game.settings.horizon.greedy_meshing = true;
+        game.settings.smooth_lighting = false;
+        game.settings.biome_blend = 0;
+        game.apply_settings();
+        let brick = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:bricks")
+            .unwrap();
+        let y = game.world.bottom_y() + key.1 * 16 + 6;
+        for x in 4..12 {
+            for z in 4..12 {
+                game.world.set(x, y, z, brick).unwrap();
+            }
+        }
+        let mut translucent = None;
+        for (pass, draws_solid) in [
+            (None, false),
+            (Some("gbuffers_terrain"), true),
+            (None, false),
+            (Some("shadow"), true),
+            (Some("gbuffers_water"), false),
+            (Some("gbuffers_terrain"), true),
+            (Some("shadow_water"), false),
+        ] {
+            let files = tempfile::tempdir().unwrap();
+            let dir = files.path().join("shaders");
+            std::fs::create_dir(&dir).unwrap();
+            if matches!(pass, Some("shadow" | "shadow_water")) {
+                std::fs::write(dir.join("shaders.properties"), "shadow.enabled=true\n").unwrap();
+            }
+            for program in ["composite"].into_iter().chain(pass) {
+                std::fs::write(
+                    dir.join(format!("{program}.vsh")),
+                    "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+                )
+                .unwrap();
+                let fragment = "#version 120\n/* DRAWBUFFERS:0 */\n\
+                    void main() { gl_FragData[0] = vec4(1.0); }\n";
+                std::fs::write(dir.join(format!("{program}.fsh")), fragment).unwrap();
+            }
+            let pack = Pack::open(files.path()).unwrap();
+            let mut macros = Macros::standard();
+            let (props, _) = read_properties(&pack, &mut macros);
+            let renderer = game.renderer.as_mut().unwrap();
+            let post = renderer.translate_pack(&pack, "", &props, &macros).unwrap();
+            match pass {
+                Some("gbuffers_water") => assert!(post.water.is_some()),
+                Some("shadow_water") => assert!(post.shadow_water.is_some()),
+                _ => {}
+            }
+            renderer
+                .set_shader_pack(0, Some(post), &[])
+                .unwrap()
+                .unwrap();
+            frame(game);
+            assert!(
+                !game.renderer.as_ref().unwrap().has_section(key),
+                "{pass:?}"
+            );
+            // Exercise the compact mesher on software adapters too. The upload
+            // below uses the actual device layout.
+            let previous = packed::packing();
+            packed::pack_quads(true);
+            let section = mesh(game, key.1);
+            packed::pack_quads(previous);
+            let tops = section
+                .solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|quad| quad.iter().all(|v| v.pos[1] == 7.0))
+                .count();
+            if draws_solid {
+                assert_eq!(tops, 64, "{pass:?}");
+                assert_eq!(section.solid_sources.len(), section.solid.len() / 4);
+            } else {
+                assert_eq!(tops, 1, "{pass:?}");
+                assert!(section.solid_sources.is_empty());
+            }
+            assert!(!section.translucent_sources.is_empty());
+            if let Some(first) = &translucent {
+                assert_eq!(&section.translucent_sources, first);
+            } else {
+                translucent = Some(section.translucent_sources);
+            }
+            upload(game, key);
+            assert!(game.renderer.as_ref().unwrap().has_section(key));
+        }
     });
 }

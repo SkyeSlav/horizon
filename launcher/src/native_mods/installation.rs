@@ -63,7 +63,11 @@ pub(super) fn install(
             check_cancelled()?;
             fs::write(dir.join(".installed"), "").map_err(|e| e.to_string())
         },
-    )
+    )?;
+    if target == Target::Client {
+        backend::version_files_changed();
+    }
+    Ok(())
 }
 
 /// Keep the old installation whole through retries and until both the lease and marker exist.
@@ -189,6 +193,21 @@ fn while_held(
             }
         }
     }
+}
+
+/// A scanner can hold a newly installed or copied fixture just as it can a real build.
+#[cfg(test)]
+pub(crate) fn move_fresh_folder(from: &Path, to: &Path) {
+    while_held(
+        HELD_FOR,
+        held,
+        || fs::rename(from, to),
+        |pause| {
+            std::thread::sleep(pause);
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

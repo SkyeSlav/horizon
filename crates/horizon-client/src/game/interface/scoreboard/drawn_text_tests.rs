@@ -6,7 +6,9 @@ use horizon_protocol::{
     connection::Pipe,
     packets::play::{self, Clientbound as C},
 };
-use mod_api::{ClientHost, DrawnTextEvent, DrawnTextKind as Kind, Hooks, ModEntry, text::TextContent};
+use mod_api::{
+    ClientHost, DrawnTextEvent, DrawnTextKind as Kind, Hooks, ModEntry, text::TextContent,
+};
 use std::sync::{Arc, Mutex};
 use winit::keyboard::KeyCode;
 
@@ -32,10 +34,7 @@ fn plain(text: &mod_api::Text) -> String {
 #[mod_api::__subscriptions]
 impl Hooks for Hide {
     fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
-        self.0
-            .lock()
-            .unwrap()
-            .push((event.kind, plain(event.text)));
+        self.0.lock().unwrap().push((event.kind, plain(event.text)));
         rename(event.text);
     }
 }
@@ -122,6 +121,42 @@ fn a_mod_replaces_tab_list_and_sidebar_text_only_as_drawn() {
                 (Kind::SidebarScore, "7".into()),
             ]
         );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn removing_the_sidebar_or_leaving_the_server_releases_its_draws() {
+    use horizon_client::scoreboard::{RenderType, SLOT_SIDEBAR, literal};
+
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "Sidebar").unwrap();
+        let batch = HudBatch::scratch([1920, 1080]);
+        game.score.board.add_objective(
+            "wins",
+            "dummy",
+            literal("Wins"),
+            RenderType::Integer,
+            false,
+            None,
+        );
+        let show = |game: &mut Game<'_>| {
+            game.score
+                .board
+                .set_display_objective(SLOT_SIDEBAR, Some("wins"));
+            let draws = Arc::downgrade(&game.scoreboard_draws(&batch).unwrap());
+            assert!(draws.upgrade().is_some());
+            draws
+        };
+        let first = show(game);
+        game.score.board.set_display_objective(SLOT_SIDEBAR, None);
+        assert!(game.scoreboard_draws(&batch).is_none());
+        assert!(first.upgrade().is_none());
+
+        let second = show(game);
+        game.leave_server(None).unwrap();
+        assert!(second.upgrade().is_none());
     });
 }
 

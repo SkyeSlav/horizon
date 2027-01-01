@@ -11,7 +11,8 @@ use horizon_client::{
 use horizon_core::{position::BlockPos, random::RandomSource};
 use horizon_world::registry::BlockStateId;
 
-/// Whether a block type provides the composter's state-backed container ports.
+/// Whether a vanilla block (`BlockRegistry::template` of a content block) provides the
+/// composter's state-backed container ports.
 pub(super) fn is_composter(kind: &str) -> bool {
     kind == "minecraft:composter"
 }
@@ -50,7 +51,10 @@ impl Game<'_> {
     pub(super) fn composter_level(&self, pos: [i32; 3]) -> Option<i32> {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let s = self.pack.assets.registry.state(state)?;
-        if !is_composter(&s.name) {
+        if !is_composter(horizon_client::block_entity_types::acts_as(
+            &s.name,
+            self.pack.assets.registry.template(&s.name),
+        )) {
             return None;
         }
         s.properties.get("level")?.parse().ok()
@@ -244,7 +248,9 @@ impl Game<'_> {
             if remaining <= 0 {
                 break;
             }
-            let stack = villager::ext_mut(&mut self.mobs[mob]).inventory[slot].clone();
+            let Some(stack) = villager::inventory_item(&self.mobs[mob], slot).cloned() else {
+                continue;
+            };
             if !maps.villager_compostable(&stack.item) {
                 continue;
             }
@@ -289,7 +295,7 @@ impl Game<'_> {
         let inventory = &mut villager::ext_mut(&mut self.mobs[mob]).inventory;
         inventory[slot].count -= 1;
         if inventory[slot].count == 0 {
-            inventory.remove(slot);
+            villager::put_container_slot(inventory, slot, None);
         }
     }
     /// `ComposterBlock.handleFill` (level event 1500) on the client: the
