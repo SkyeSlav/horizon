@@ -25,8 +25,8 @@ use super::event_loop::EventLoopCtl;
 use super::{Game, Screen};
 use horizon_client::hud::HudBatch;
 use std::time::{Duration, Instant};
-use winit::event::{DeviceId, ElementState, KeyEvent, Touch, TouchPhase, WindowEvent};
-use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
+use winit::event::{Touch, TouchPhase};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 /// GUI pixels of two-finger travel per wheel line.
 const WHEEL_LINE_PX: f32 = 18.0;
@@ -151,28 +151,6 @@ fn aux_key_fields(key: KeyCode, pressed: bool) -> (Key, Option<&'static str>) {
         ),
     };
     (logical_key, if pressed { text } else { None })
-}
-
-/// The window event one aux key press or release stands for, so the
-/// dispatch gates see the same synthetic key a physical key would send.
-fn aux_key_window_event(key: KeyCode, pressed: bool) -> WindowEvent {
-    let (logical_key, text) = aux_key_fields(key, pressed);
-    WindowEvent::KeyboardInput {
-        device_id: DeviceId::dummy(),
-        event: KeyEvent {
-            physical_key: PhysicalKey::Code(key),
-            logical_key,
-            text: text.map(|t| t.into()),
-            location: KeyLocation::Standard,
-            state: if pressed {
-                ElementState::Pressed
-            } else {
-                ElementState::Released
-            },
-            repeat: false,
-        },
-        is_synthetic: true,
-    }
 }
 
 /// What one touch event asks the virtual mouse to do.
@@ -508,7 +486,7 @@ impl Game<'_> {
     /// Whether the loading screen or a pending closing save consumes this
     /// aux key, the two gates a physical key meets in the window handler.
     fn touch_aux_gated(&mut self, key: KeyCode, pressed: bool) -> bool {
-        self.loading_consumes_window_event(&aux_key_window_event(key, pressed))
+        self.loading_consumes_key(PhysicalKey::Code(key), pressed, false)
             || self.pending_save.is_some()
     }
 

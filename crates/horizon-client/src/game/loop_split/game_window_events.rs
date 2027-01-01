@@ -437,7 +437,52 @@ impl Game<'_> {
         false
     }
 
+    /// The keyboard arms of the loading gate, shared by a physical key event
+    /// and a touch aux key, which cannot build a winit KeyEvent.
+    pub(super) fn loading_consumes_key(
+        &mut self,
+        physical_key: PhysicalKey,
+        pressed: bool,
+        repeat: bool,
+    ) -> bool {
+        if let Some(starting) = &self.integrated_starting
+            && starting.handle.upgrade().is_file_fixing()
+        {
+            return true;
+        }
+        let entering = self.pending_entry.is_some() && !self.graphics_api_shown();
+        if entering && pressed && physical_key == PhysicalKey::Code(KeyCode::Escape) {
+            self.displace_pending_replay(mod_api::ReplayError::Unavailable);
+            self.pending_entry = None;
+            self.perf.cancel_world_opening();
+            return true;
+        }
+        if entering || self.integrated_starting.is_some() {
+            return true;
+        }
+        if self.reload_overlay_shown() {
+            let _ = self.dispatch_window_key(
+                physical_key,
+                if pressed {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                },
+                repeat,
+            );
+            return true;
+        }
+        false
+    }
+
     pub(super) fn loading_consumes_window_event(&mut self, event: &WindowEvent) -> bool {
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            return self.loading_consumes_key(
+                event.physical_key,
+                event.state == ElementState::Pressed,
+                event.repeat,
+            );
+        }
         // FileFixerProgressScreen: Cancel is the only way out (`shouldCloseOnEsc`
         // is false), so it takes the pointer and Escape does nothing.
         if let Some(starting) = &self.integrated_starting
@@ -464,21 +509,8 @@ impl Game<'_> {
                 }
                 _ => {}
             }
-            if matches!(event, WindowEvent::KeyboardInput { .. }) {
-                return true;
-            }
         }
         let entering = self.pending_entry.is_some() && !self.graphics_api_shown();
-        if entering
-            && matches!(event, WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape))
-        {
-            self.displace_pending_replay(mod_api::ReplayError::Unavailable);
-            self.pending_entry = None;
-            self.perf.cancel_world_opening();
-            return true;
-        }
         if (entering || self.integrated_starting.is_some())
             && !matches!(
                 event,
@@ -502,9 +534,6 @@ impl Game<'_> {
                     | WindowEvent::RedrawRequested
             )
         {
-            if let WindowEvent::KeyboardInput { event, .. } = event {
-                let _ = self.dispatch_window_key(event.physical_key, event.state, event.repeat);
-            }
             return true;
         }
         false
