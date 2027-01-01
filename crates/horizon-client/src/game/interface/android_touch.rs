@@ -401,7 +401,11 @@ impl Game<'_> {
             return false;
         };
         let can_eat = self.items().get(&stack.item).is_none_or(|info| {
-            info.food.is_none() || self.can_eat(Some(stack), info.can_always_eat)
+            horizon_client::item_sync::food(stack, info.food).is_none()
+                || self.can_eat(
+                    Some(stack),
+                    horizon_client::item_sync::can_always_eat(stack, info.can_always_eat),
+                )
         });
         can_eat && self.use_duration(stack) > 0
     }
