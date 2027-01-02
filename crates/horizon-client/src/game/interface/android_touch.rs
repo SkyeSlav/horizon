@@ -18,6 +18,7 @@ use horizon_client::actions::Action;
 use horizon_client::first_person::Hand;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
+use horizon_client::mobs::leash::ClickAnswer;
 use horizon_client_ui::touch::{TouchControls, crosshair_aimed};
 #[cfg(target_os = "android")]
 use horizon_client_ui::touch::{camera_delta, hotbar_slot};
@@ -114,6 +115,12 @@ fn touch_button_down(state: &PadState, button: Button) -> bool {
 /// while the mapping is momentary (toggle off).
 fn gesture_owns_clear(was_down: bool, button_owners: usize, toggle_option: bool) -> bool {
     !was_down || (button_owners > 0 && !toggle_option)
+}
+
+/// Whether the final gesture release clears the mapping: this press
+/// owned the clear, or an earlier release deferred it to the last owner.
+fn release_owns_clear(set_down: bool, deferred: bool) -> bool {
+    set_down || deferred
 }
 
 /// The trigger a short world tap fires: attack on a targeted entity, use
@@ -270,10 +277,15 @@ impl Game<'_> {
             self.touch_play.controls.ignore(touch.id);
             return;
         }
+        if touch.phase == TouchPhase::Cancelled {
+            self.touch_play.controls.cancel(touch.id);
+            return;
+        }
         let (started, ended) = match touch.phase {
             TouchPhase::Started => (true, false),
             TouchPhase::Moved => (false, false),
-            TouchPhase::Ended | TouchPhase::Cancelled => (false, true),
+            TouchPhase::Ended => (false, true),
+            TouchPhase::Cancelled => unreachable!(),
         };
         let delta = self
             .touch_play
@@ -310,10 +322,14 @@ impl Game<'_> {
         self.touch_refresh(size);
         self.touch_sync_flags();
         let state = self.touch_play.controls.poll_state();
+        let live_aim = self.touch_play.controls.aim;
+        let tap_point = self.touch_play.controls.tap_point;
         let button_triggers = self.touch_play.controls.button_triggers;
         let mut pending_aim_stored = false;
-        if let Some(aim) = self.touch_play.controls.aim {
+        let mut poll_fov = None;
+        if let Some(aim) = live_aim {
             let fov = self.eye_position().map(|eye| self.fov_degrees(1.0, eye));
+            poll_fov = fov;
             if self.touch_play.aim_tap {
                 self.touch_play.pending_aim = Some(aim);
                 if let Some(fov) = fov {
@@ -343,17 +359,19 @@ impl Game<'_> {
         }
         let mut tap_slot = None;
         if let Some(held_use) = self.touch_play.controls.take_tap() {
-            let swapped = self.touch_swap_pending_aim();
+            let saved_aim = self.touch_play.aim;
+            let saved_fov = self.touch_play.aim_fov;
+            if let Some(point) = tap_point {
+                self.touch_play.aim = Some(point);
+            }
             self.ask_crosshair();
             let entity_targeted = self.entity_targeted() && self.using.is_none();
             let triggered = tap_trigger(entity_targeted, held_use);
-            if swapped {
-                self.touch_swap_pending_aim();
-            }
+            self.touch_play.aim = saved_aim;
+            self.touch_play.aim_fov = saved_fov;
             if let Some(slot) = triggered {
-                let tap_aim = self
-                    .touch_play
-                    .pending_aim
+                let tap_aim = tap_point
+                    .or(self.touch_play.pending_aim)
                     .or(self.touch_play.aim)
                     .unwrap_or([0.5, 0.5]);
                 let tap_fov = if pending_aim_stored {
@@ -363,12 +381,28 @@ impl Game<'_> {
                 };
                 if self.touch_play.queue_tap(slot, tap_aim, tap_fov) {
                     tap_slot = Some(slot);
-                } else {
-                    // Queued with its own aim; it is not live aim, so
-                    // the first tap's consume must not promote it.
-                    self.touch_play.pending_aim = None;
+                    self.touch_play.aim = Some(tap_aim);
+                    // Live aim from a resting finger promotes once the
+                    // tap click is consumed.
+                    if let Some(live) = live_aim
+                        && live != tap_aim
+                    {
+                        self.touch_play.pending_aim = Some(live);
+                        self.touch_play.pending_aim_fov = saved_fov;
+                    }
+                } else if let Some(live) = live_aim
+                    && live != tap_aim
+                {
+                    // The tap waits with its own aim; keep live aim for
+                    // promotion after the queued clicks consume.
+                    self.touch_play.pending_aim = Some(live);
+                    if let Some(fov) = poll_fov {
+                        self.touch_play.pending_aim_fov = fov;
+                    }
                 }
-            } else if pending_aim_stored {
+            } else if live_aim == tap_point || live_aim.is_none() {
+                // The held_use tap did nothing; drop its aim, not a
+                // resting finger's.
                 self.touch_play.pending_aim = None;
             }
         }
@@ -437,28 +471,47 @@ impl Game<'_> {
 
     /// Whether the entity under the finger ray takes a use click rather than
     /// an attack. The nearest entity decides, so a nearer mob that would not
-    /// take the click blocks a boat behind it.
+    /// take the click blocks a boat behind it. Passing boats, carts, and
+    /// frames do not accept, matching `remote_use_entity`.
     fn touch_entity_accepts_use(&mut self) -> bool {
         let mut candidates = Vec::new();
-        if let Some((_, d)) = self.boat_hit()
+        if let Some((i, d)) = self.boat_hit()
             && self.before_block(d)
         {
-            candidates.push((d, true));
+            let sneaking = self.remote_shift_down();
+            let accepts = self.remote_boat_answer(i, Hand::Main, sneaking) != ClickAnswer::Pass
+                || self.remote_boat_answer(i, Hand::Off, sneaking) != ClickAnswer::Pass;
+            candidates.push((d, accepts));
         }
-        if let Some((_, d)) = self.cart_hit()
+        if let Some((i, d)) = self.cart_hit()
             && self.before_block(d)
         {
-            candidates.push((d, true));
+            let c = &self.carts[i];
+            let sneaking = self.remote_shift_down();
+            let ridden =
+                self.riding == Some(c.id) || self.mobs.iter().any(|m| m.extra.mount == Some(c.id));
+            let accepts =
+                !c.kind
+                    .interact_passes(sneaking, ridden, self.can_use_game_master_blocks());
+            candidates.push((d, accepts));
         }
         if let Some((_, d, _)) = self.armor_stand_hit()
             && self.before_block(d)
         {
             candidates.push((d, true));
         }
-        if let Some((_, d)) = self.frame_hit()
+        if let Some((i, d)) = self.frame_hit()
             && self.before_block(d)
         {
-            candidates.push((d, true));
+            let f = &self.item_frames[i];
+            let hand_has_item = self
+                .inventory
+                .get(self.selected)
+                .and_then(Option::as_ref)
+                .is_some()
+                || self.offhand.is_some();
+            let accepts = !f.fixed && (f.item.is_some() || hand_has_item);
+            candidates.push((d, accepts));
         }
         if let Some((i, d, _)) = self.mob_hit()
             && self.before_block(d)
@@ -834,6 +887,11 @@ impl Game<'_> {
             }
             return;
         }
+        // A deferred clear from an earlier gesture release is this
+        // release's to apply: carrying it into set_down stops a second
+        // hold that joined an already-down mapping from erasing it and
+        // leaving attack or use held after every finger lifts.
+        let set_down = release_owns_clear(set_down, self.touch_play.gesture_clear_on_release[slot]);
         self.touch_play.gesture_clear_on_release[slot] = false;
         let button = [MouseButton::Right, MouseButton::Left][slot];
         if self.touch_bound_mouse_owners(button) > 0 {
@@ -923,7 +981,12 @@ impl Game<'_> {
                 .is_some_and(|stack| &*stack.item == "minecraft:shield");
         let controls = &mut self.touch_play.controls;
         controls.shield_available = shield;
-        controls.crosshair_aimed = held.is_some_and(crosshair_aimed);
+        // Use can fall through to the offhand (empty main hand, offhand
+        // bucket), and the server aims that item along the view, so the
+        // crosshair must show and the tap must act at the centre.
+        let offhand = self.offhand.as_ref().map(|stack| &*stack.item);
+        controls.crosshair_aimed =
+            held.is_some_and(crosshair_aimed) || offhand.is_some_and(crosshair_aimed);
         controls.sneaking = self.keys.held(Action::Sneak);
         controls.mounted = self.riding.is_some();
         controls.swimming = self
@@ -1011,7 +1074,7 @@ impl Game<'_> {
 mod tests {
     use super::{
         Button, PadState, PlayTouch, TOUCH_BUTTONS, gesture_owns_clear, nearest_accepts_use,
-        tap_trigger, touch_button_down,
+        release_owns_clear, tap_trigger, touch_button_down,
     };
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
 
@@ -1023,6 +1086,11 @@ mod tests {
         assert!(!gesture_owns_clear(true, 1, true));
         assert!(!gesture_owns_clear(true, 0, true));
         assert!(!gesture_owns_clear(true, 0, false));
+        // The release decision is slot-independent (Attack and Use alike).
+        assert!(release_owns_clear(true, false));
+        assert!(release_owns_clear(false, true));
+        assert!(release_owns_clear(true, true));
+        assert!(!release_owns_clear(false, false));
     }
 
     #[test]

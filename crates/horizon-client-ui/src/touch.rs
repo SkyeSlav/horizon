@@ -103,6 +103,11 @@ pub struct TouchControls {
     /// Where this tick's world action aims (0..1 of the surface), set by
     /// [`Self::poll_state`].
     pub aim: Option<[f32; 2]>,
+    /// Where a short world tap completed this poll (0..1 of the surface),
+    /// set by [`Self::poll_state`] beside [`Self::take_tap`]. Separate from
+    /// [`Self::aim`], which a resting or holding finger overwrites with
+    /// its own point in the same poll.
+    pub tap_point: Option<[f32; 2]>,
     /// A world hold is active this tick, and whether it uses the item.
     pub holding: bool,
     pub holding_use: bool,
@@ -427,6 +432,15 @@ impl TouchControls {
         if turns { delta } else { [0.0; 2] }
     }
 
+    /// The system cancelled finger `id`: it lets go of whatever it held,
+    /// custom keys included, without completing a tap.
+    pub fn cancel(&mut self, id: u64) {
+        if self.custom_update(id, [0.0, 0.0], false, true) {
+            return;
+        }
+        self.fingers.remove(&id);
+    }
+
     fn lift(&mut self, id: u64) {
         let Some((
             Role::Look {
@@ -535,6 +549,7 @@ impl TouchControls {
         self.pending = PadState::default();
         self.aim = None;
         self.tap_aim = None;
+        self.tap_point = None;
         self.pending_tap = None;
         self.last_marker = None;
         self.holding_use = false;
@@ -547,7 +562,7 @@ impl TouchControls {
 
     /// A short world tap since the last call, and whether it uses the item.
     /// A tap never holds attack or use into the next tick: the game acts once
-    /// at [`Self::aim`].
+    /// at [`Self::tap_point`].
     pub fn take_tap(&mut self) -> Option<bool> {
         self.pending_tap.take()
     }
@@ -562,7 +577,8 @@ impl TouchControls {
     pub fn poll_state(&mut self) -> PadState {
         let mut state = self.state().merge(&std::mem::take(&mut self.pending));
         self.button_triggers = [state.triggers[0] > 0.0, state.triggers[1] > 0.0];
-        self.aim = self.tap_aim.take();
+        self.tap_point = self.tap_aim.take();
+        self.aim = self.tap_point;
         self.holding_use = false;
         self.holding = false;
         if !self.world_gestures() {
