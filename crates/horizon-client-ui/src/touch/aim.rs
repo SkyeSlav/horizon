@@ -47,7 +47,8 @@ pub fn item_uses_on_tap(item: &str) -> bool {
 /// show the crosshair and act along it instead of the finger ray: projectiles,
 /// buckets and glass bottles (the server aims the fluid pick), lily pads and
 /// spawn eggs (placed where the server looks, on water), spears (the stab
-/// carries no direction), and boats and rafts (they land at the crosshair).
+/// carries no direction), boats and rafts (they land at the crosshair), and
+/// brushes, frogspawn and the coloured and ice eggs (used along the view).
 /// Only vanilla ids.
 pub fn crosshair_aimed(item: &str) -> bool {
     let Some(id) = item.strip_prefix("minecraft:") else {
@@ -66,6 +67,11 @@ pub fn crosshair_aimed(item: &str) -> bool {
             | "lingering_potion"
             | "wind_charge"
             | "fishing_rod"
+            | "frogspawn"
+            | "blue_egg"
+            | "brown_egg"
+            | "ice_ball"
+            | "brush"
     ) || id == "bucket"
         || (id.ends_with("_bucket") && id != "milk_bucket")
         || id == "glass_bottle"
@@ -195,6 +201,11 @@ mod tests {
             "iron_spear",
             "oak_boat",
             "bamboo_chest_raft",
+            "frogspawn",
+            "blue_egg",
+            "brown_egg",
+            "ice_ball",
+            "brush",
         ] {
             let id = format!("minecraft:{id}");
             assert!(crosshair_aimed(&id), "{id}");
