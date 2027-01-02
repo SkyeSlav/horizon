@@ -53,10 +53,13 @@ pub(super) struct PlayTouch {
     pending_aim: Option<[f32; 2]>,
     pending_aim_fov: f32,
     /// A committed world hold dispatched momentarily, per trigger slot
-    /// (use, attack), and whether its press found the mapping up and set
-    /// it down, so only then may its release set it up.
+    /// (use, attack), and whether the gesture owns clearing the mapping
+    /// at the last release, not only whether its press set it down.
     gesture: [bool; 2],
     gesture_set_down: [bool; 2],
+    /// A deferred gesture release left a momentary clear for the last
+    /// touch owner of that trigger slot to apply.
+    gesture_clear_on_release: [bool; 2],
     /// Touch owners per dispatched action: a built-in button and a custom
     /// button can hold the same action, and it releases only when the last
     /// of them lets go.
@@ -87,6 +90,13 @@ fn touch_button_down(state: &PadState, button: Button) -> bool {
         Button::RightTrigger => state.triggers[1] > 0.0,
         _ => state.held(button),
     }
+}
+
+/// Whether a gesture press owns clearing the mapping when the trigger
+/// slot is released: it set the mapping down itself, or a button already
+/// owned the slot while the mapping is momentary (toggle off).
+fn gesture_owns_clear(was_down: bool, button_owners: usize, toggle_option: bool) -> bool {
+    !was_down || (button_owners > 0 && !toggle_option)
 }
 
 /// The trigger a short world tap fires: attack on a targeted entity, use
@@ -186,6 +196,7 @@ impl Game<'_> {
         }
         let size = self.play_touch_surface();
         self.touch_refresh(size);
+        self.touch_sync_flags();
         let point = [
             (touch.location.x / f64::from(size[0].max(1))) as f32,
             (touch.location.y / f64::from(size[1].max(1))) as f32,
@@ -485,6 +496,27 @@ impl Game<'_> {
         if fire && let Err(e) = self.pad_action_from(action, down, Source::Touch) {
             log::warn!("Horizon: touch action {action}: {e}");
         }
+        if !down
+            && let Some(slot) = match action {
+                "key.use" => Some(0usize),
+                "key.attack" => Some(1usize),
+                _ => None,
+            }
+            && !self.touch_play.actions.contains_key(action)
+            && self.touch_play.gesture_clear_on_release[slot]
+        {
+            self.touch_play.gesture_clear_on_release[slot] = false;
+            let button = [MouseButton::Right, MouseButton::Left][slot];
+            if !self.mouse_mapping_held_elsewhere(button, Source::Touch) {
+                let idx = [3usize, 2][slot];
+                self.toggles.0[idx].set_down(false, false);
+                self.left = self.toggles.is_down(2);
+                self.right = self.toggles.is_down(3);
+                if !self.right {
+                    self.legacy_block_suppressed = None;
+                }
+            }
+        }
     }
 
     /// Whether a touch owner holds this mouse button now.
@@ -577,10 +609,11 @@ impl Game<'_> {
 
     /// Momentary world-gesture press for a trigger slot (use, attack): it
     /// bypasses the toggle and holds the mapping only while a touch owner
-    /// holds it. Returns whether this press set the mapping down and so
-    /// owns its release.
+    /// holds it. Returns whether this press owns clearing the mapping at
+    /// the last release of the slot.
     fn touch_gesture_press(&mut self, slot: usize) -> bool {
         let action = ["key.use", "key.attack"][slot];
+        let button_owners = self.touch_play.actions.get(action).copied().unwrap_or(0);
         *self
             .touch_play
             .actions
@@ -604,13 +637,17 @@ impl Game<'_> {
             }
         }
         self.mouse_mapping_click(button);
-        !was_down
+        gesture_owns_clear(
+            was_down,
+            button_owners,
+            [self.settings.toggle_use, self.settings.toggle_attack][slot],
+        )
     }
 
     /// Momentary world-gesture release for a trigger slot: it ends the
     /// mapping only when no touch owner remains and no other source holds
     /// it, so it never ends a hold another owner still has. `set_down` is
-    /// whether the press set the mapping down.
+    /// whether the gesture owns clearing the mapping at the last release.
     fn touch_gesture_release(&mut self, slot: usize, set_down: bool) {
         let action = ["key.use", "key.attack"][slot];
         let no_owner = match self.touch_play.actions.get_mut(action) {
@@ -625,8 +662,12 @@ impl Game<'_> {
             None => true,
         };
         if !no_owner {
+            if set_down {
+                self.touch_play.gesture_clear_on_release[slot] = true;
+            }
             return;
         }
+        self.touch_play.gesture_clear_on_release[slot] = false;
         let button = [MouseButton::Right, MouseButton::Left][slot];
         if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
             return;
@@ -684,6 +725,7 @@ impl Game<'_> {
         }
         self.touch_play.gesture = [false; 2];
         self.touch_play.gesture_set_down = [false; 2];
+        self.touch_play.gesture_clear_on_release = [false; 2];
         self.touch_cancel_jump();
         self.touch_play.aim = None;
         self.touch_play.aim_tap = false;
@@ -791,9 +833,20 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Button, PadState, TOUCH_BUTTONS, nearest_accepts_use, tap_trigger, touch_button_down,
+        Button, PadState, TOUCH_BUTTONS, gesture_owns_clear, nearest_accepts_use, tap_trigger,
+        touch_button_down,
     };
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
+
+    #[test]
+    fn gesture_clear_ownership_cases() {
+        assert!(gesture_owns_clear(false, 0, false));
+        assert!(gesture_owns_clear(false, 0, true));
+        assert!(gesture_owns_clear(true, 1, false));
+        assert!(!gesture_owns_clear(true, 1, true));
+        assert!(!gesture_owns_clear(true, 0, true));
+        assert!(!gesture_owns_clear(true, 0, false));
+    }
 
     #[test]
     fn tap_trigger_attacks_entities_and_uses_world() {
