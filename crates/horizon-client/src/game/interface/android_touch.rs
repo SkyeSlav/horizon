@@ -74,6 +74,12 @@ pub(super) struct PlayTouch {
     /// this one finger's release would remove another's hold.
     keys: HashMap<KeyCode, usize>,
     mouse: [usize; 2],
+    /// Of the `mouse` owners, how many came through the action route
+    /// rather than a custom key token bound to the button. An action
+    /// button that lets go while a gesture still owns the action never
+    /// releases its mouse owner, so that owner is stale once no action
+    /// owner remains and must not defer the gesture clear.
+    mouse_from_action: [usize; 2],
     /// Action owners per trigger slot (use, attack) whose press did not
     /// dispatch, because another owner already held the action: their
     /// release must not dispatch either, or it would decrement a mouse
@@ -593,9 +599,10 @@ impl Game<'_> {
         }
         let button = [MouseButton::Right, MouseButton::Left][slot];
         let action = ["key.use", "key.attack"][slot];
-        if self.touch_holds_mouse(button) || self.touch_holds_action(action) {
+        if self.touch_bound_mouse_owners(button) > 0 || self.touch_holds_action(action) {
             return;
         }
+        self.touch_consume_stale_action_mouse(button);
         self.touch_play.gesture_clear_on_release[slot] = false;
         if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
             return;
@@ -618,6 +625,35 @@ impl Game<'_> {
             MouseButton::Left => self.touch_play.mouse[0] > 0,
             MouseButton::Right => self.touch_play.mouse[1] > 0,
             _ => false,
+        }
+    }
+
+    /// Touch owners of this mouse button from a custom key token bound
+    /// to it, not from the action route.
+    fn touch_bound_mouse_owners(&self, button: MouseButton) -> usize {
+        match button {
+            MouseButton::Left => {
+                self.touch_play.mouse[0].saturating_sub(self.touch_play.mouse_from_action[0])
+            }
+            MouseButton::Right => {
+                self.touch_play.mouse[1].saturating_sub(self.touch_play.mouse_from_action[1])
+            }
+            _ => 0,
+        }
+    }
+
+    /// Drop mouse owners the action route left behind: their button let
+    /// go while a gesture owned the action, so no release will come.
+    /// Call only when no action owner and no bound-key owner remains.
+    fn touch_consume_stale_action_mouse(&mut self, button: MouseButton) {
+        let slot = match button {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            self.touch_play.mouse[slot] = 0;
+            self.touch_play.mouse_from_action[slot] = 0;
         }
     }
 
@@ -683,6 +719,14 @@ impl Game<'_> {
             }
             None => true,
         };
+        if extras && let Some(mslot) = slot {
+            if down {
+                self.touch_play.mouse_from_action[mslot] += 1;
+            } else {
+                self.touch_play.mouse_from_action[mslot] =
+                    self.touch_play.mouse_from_action[mslot].saturating_sub(1);
+            }
+        }
         if !fire {
             return Ok(());
         }
@@ -779,12 +823,13 @@ impl Game<'_> {
         }
         self.touch_play.gesture_clear_on_release[slot] = false;
         let button = [MouseButton::Right, MouseButton::Left][slot];
-        if self.touch_holds_mouse(button) {
+        if self.touch_bound_mouse_owners(button) > 0 {
             if set_down {
                 self.touch_play.gesture_clear_on_release[slot] = true;
             }
             return;
         }
+        self.touch_consume_stale_action_mouse(button);
         if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
             return;
         }
@@ -843,6 +888,7 @@ impl Game<'_> {
         self.touch_play.gesture_set_down = [false; 2];
         self.touch_play.gesture_clear_on_release = [false; 2];
         self.touch_play.action_unregistered = [0; 2];
+        self.touch_play.mouse_from_action = [0; 2];
         self.touch_cancel_jump();
         self.touch_play.aim = None;
         self.touch_play.aim_tap = false;
