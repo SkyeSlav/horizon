@@ -48,6 +48,15 @@ pub(super) struct PlayTouch {
     /// Field of view in degrees when `aim` was stored, so the tap ray does
     /// not recompute it (and rerun mod FOV hooks) on every pick.
     aim_fov: f32,
+    /// Live aim seen while a tap click is still queued: the queued click
+    /// keeps `aim` until consumed, then this takes over.
+    pending_aim: Option<[f32; 2]>,
+    pending_aim_fov: f32,
+    /// A committed world hold dispatched momentarily, per trigger slot
+    /// (use, attack), and whether its press found the mapping up and set
+    /// it down, so only then may its release set it up.
+    gesture: [bool; 2],
+    gesture_set_down: [bool; 2],
     /// Touch owners per dispatched action: a built-in button and a custom
     /// button can hold the same action, and it releases only when the last
     /// of them lets go.
@@ -90,6 +99,14 @@ fn tap_trigger(entity_targeted: bool, held_use: bool) -> Option<usize> {
     } else {
         Some(0)
     }
+}
+
+/// Whether the nearest candidate entity accepts a use click.
+fn nearest_accepts_use(candidates: &[(f64, bool)]) -> bool {
+    candidates
+        .iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .is_some_and(|&(_, accepts)| accepts)
 }
 
 impl Game<'_> {
@@ -229,26 +246,74 @@ impl Game<'_> {
         let size = self.play_touch_surface();
         self.touch_refresh(size);
         self.touch_sync_flags();
-        let mut state = self.touch_play.controls.poll_state();
+        let state = self.touch_play.controls.poll_state();
+        let button_triggers = self.touch_play.controls.button_triggers;
+        let mut pending_aim_stored = false;
         if let Some(aim) = self.touch_play.controls.aim {
-            self.touch_play.aim = Some(aim);
-            if let Some(eye) = self.eye_position() {
-                self.touch_play.aim_fov = self.fov_degrees(1.0, eye);
+            let fov = self.eye_position().map(|eye| self.fov_degrees(1.0, eye));
+            if self.touch_play.aim_tap {
+                self.touch_play.pending_aim = Some(aim);
+                if let Some(fov) = fov {
+                    self.touch_play.pending_aim_fov = fov;
+                }
+                pending_aim_stored = true;
+            } else {
+                self.touch_play.aim = Some(aim);
+                if let Some(fov) = fov {
+                    self.touch_play.aim_fov = fov;
+                }
             }
         }
         let (holding, holding_use) = (
             self.touch_play.controls.holding,
             self.touch_play.controls.holding_use,
         );
-        if holding && !holding_use && self.touch_entity_accepts_use() {
-            state.triggers = [1.0, 0.0];
-            self.touch_play.controls.latch_use();
+        if holding && !holding_use {
+            let swapped = self.touch_play.pending_aim.is_some();
+            if swapped {
+                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
+                std::mem::swap(
+                    &mut self.touch_play.aim_fov,
+                    &mut self.touch_play.pending_aim_fov,
+                );
+            }
+            let accepts = self.touch_entity_accepts_use();
+            if swapped {
+                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
+                std::mem::swap(
+                    &mut self.touch_play.aim_fov,
+                    &mut self.touch_play.pending_aim_fov,
+                );
+            }
+            if accepts {
+                self.touch_play.controls.latch_use();
+            }
         }
+        let mut tap_slot = None;
         if let Some(held_use) = self.touch_play.controls.take_tap() {
+            let swapped = self.touch_play.pending_aim.is_some();
+            if swapped {
+                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
+                std::mem::swap(
+                    &mut self.touch_play.aim_fov,
+                    &mut self.touch_play.pending_aim_fov,
+                );
+            }
+            self.ask_crosshair();
             let entity_targeted = self.entity_targeted() && self.using.is_none();
-            if let Some(slot) = tap_trigger(entity_targeted, held_use) {
-                state.triggers[slot] = 1.0;
+            let triggered = tap_trigger(entity_targeted, held_use);
+            if swapped {
+                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
+                std::mem::swap(
+                    &mut self.touch_play.aim_fov,
+                    &mut self.touch_play.pending_aim_fov,
+                );
+            }
+            if let Some(slot) = triggered {
+                tap_slot = Some(slot);
                 self.touch_play.aim_tap = true;
+            } else if pending_aim_stored {
+                self.touch_play.pending_aim = None;
             }
         }
         if self.touch_play.controls.aim.is_none()
@@ -256,9 +321,44 @@ impl Game<'_> {
             && !self.touch_play.controls.holding
         {
             self.touch_play.aim = None;
+            self.touch_play.pending_aim = None;
         }
         self.touch_drain();
-        self.touch_dispatch_buttons(&state);
+        let buttons = PadState {
+            triggers: [
+                if button_triggers[0] { 1.0 } else { 0.0 },
+                if button_triggers[1] { 1.0 } else { 0.0 },
+            ],
+            ..state
+        };
+        self.touch_dispatch_buttons(&buttons);
+        let desired = if self.touch_play.controls.holding {
+            Some(if self.touch_play.controls.holding_use {
+                0
+            } else {
+                1
+            })
+        } else {
+            None
+        };
+        for slot in 0..2 {
+            if self.touch_play.gesture[slot] && desired != Some(slot) {
+                let set_down = self.touch_play.gesture_set_down[slot];
+                self.touch_gesture_release(slot, set_down);
+                self.touch_play.gesture[slot] = false;
+                self.touch_play.gesture_set_down[slot] = false;
+            }
+        }
+        if let Some(slot) = desired
+            && !self.touch_play.gesture[slot]
+        {
+            self.touch_play.gesture_set_down[slot] = self.touch_gesture_press(slot);
+            self.touch_play.gesture[slot] = true;
+        }
+        if let Some(slot) = tap_slot {
+            let set_down = self.touch_gesture_press(slot);
+            self.touch_gesture_release(slot, set_down);
+        }
         // Only the axes join the pad merge: the buttons already fired
         // their labeled actions above, so controller rebindings cannot
         // rename them and a held finger is not a held controller button.
@@ -280,24 +380,38 @@ impl Game<'_> {
     }
 
     /// Whether the entity under the finger ray takes a use click rather than
-    /// an attack.
+    /// an attack. The nearest entity decides, so a nearer mob that would not
+    /// take the click blocks a boat behind it.
     fn touch_entity_accepts_use(&mut self) -> bool {
-        let boat = self.boat_hit().is_some_and(|(_, d)| self.before_block(d));
-        let cart = self.cart_hit().is_some_and(|(_, d)| self.before_block(d));
-        let stand = self
-            .armor_stand_hit()
-            .is_some_and(|(_, d, _)| self.before_block(d));
-        let frame = self.frame_hit().is_some_and(|(_, d)| self.before_block(d));
-        if boat || cart || stand || frame {
-            return true;
+        let mut candidates = Vec::new();
+        if let Some((_, d)) = self.boat_hit()
+            && self.before_block(d)
+        {
+            candidates.push((d, true));
+        }
+        if let Some((_, d)) = self.cart_hit()
+            && self.before_block(d)
+        {
+            candidates.push((d, true));
+        }
+        if let Some((_, d, _)) = self.armor_stand_hit()
+            && self.before_block(d)
+        {
+            candidates.push((d, true));
+        }
+        if let Some((_, d)) = self.frame_hit()
+            && self.before_block(d)
+        {
+            candidates.push((d, true));
         }
         if let Some((i, d, _)) = self.mob_hit()
             && self.before_block(d)
         {
-            return self.remote_mob_would_take(i, Hand::Main)
+            let accepts = self.remote_mob_would_take(i, Hand::Main)
                 || self.remote_mob_would_take(i, Hand::Off);
+            candidates.push((d, accepts));
         }
-        false
+        nearest_accepts_use(&candidates)
     }
 
     /// Where a queued or active world aim sits (0..1 of the surface), only
@@ -310,14 +424,18 @@ impl Game<'_> {
         }
     }
 
-    /// The tick consumed the queued tap click: clear `aim_tap` but keep `aim`.
-    /// The synthesized trigger stays down until the next poll dispatches its
-    /// release, and a held repeat tick in between must keep mining where the
-    /// finger tapped, not at the crosshair. The next poll drops `aim` once no
-    /// tap is queued.
+    /// The tick consumed the queued tap click: clear `aim_tap`, promote any
+    /// live aim seen while it was queued, and keep `aim`. A tap click is
+    /// one-shot, and aim stays until the tick consumes the queued click so
+    /// it acts where the finger tapped, then live aim takes over. The next
+    /// poll drops `aim` once no tap is queued.
     pub(in crate::game) fn touch_aim_consumed(&mut self) {
         if self.touch_play.aim_tap {
             self.touch_play.aim_tap = false;
+            if let Some(aim) = self.touch_play.pending_aim.take() {
+                self.touch_play.aim = Some(aim);
+                self.touch_play.aim_fov = self.touch_play.pending_aim_fov;
+            }
         }
     }
 
@@ -457,6 +575,74 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Momentary world-gesture press for a trigger slot (use, attack): it
+    /// bypasses the toggle and holds the mapping only while a touch owner
+    /// holds it. Returns whether this press set the mapping down and so
+    /// owns its release.
+    fn touch_gesture_press(&mut self, slot: usize) -> bool {
+        let action = ["key.use", "key.attack"][slot];
+        *self
+            .touch_play
+            .actions
+            .entry(action.to_owned())
+            .or_default() += 1;
+        let button = [MouseButton::Right, MouseButton::Left][slot];
+        self.extras_click(button);
+        self.pvp_click(button);
+        if self.sleeping.is_some() {
+            return false;
+        }
+        self.extras_mouse(button, true);
+        let idx = [3usize, 2][slot];
+        let was_down = self.toggles.is_down(idx);
+        if !was_down {
+            self.toggles.0[idx].set_down(true, false);
+            self.left = self.toggles.is_down(2);
+            self.right = self.toggles.is_down(3);
+            if !self.right {
+                self.legacy_block_suppressed = None;
+            }
+        }
+        self.mouse_mapping_click(button);
+        !was_down
+    }
+
+    /// Momentary world-gesture release for a trigger slot: it ends the
+    /// mapping only when no touch owner remains and no other source holds
+    /// it, so it never ends a hold another owner still has. `set_down` is
+    /// whether the press set the mapping down.
+    fn touch_gesture_release(&mut self, slot: usize, set_down: bool) {
+        let action = ["key.use", "key.attack"][slot];
+        let no_owner = match self.touch_play.actions.get_mut(action) {
+            Some(owners) if *owners > 1 => {
+                *owners -= 1;
+                false
+            }
+            Some(_) => {
+                self.touch_play.actions.remove(action);
+                true
+            }
+            None => true,
+        };
+        if !no_owner {
+            return;
+        }
+        let button = [MouseButton::Right, MouseButton::Left][slot];
+        if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
+            return;
+        }
+        self.extras_mouse(button, false);
+        if set_down {
+            let idx = [3usize, 2][slot];
+            self.toggles.0[idx].set_down(false, false);
+            self.left = self.toggles.is_down(2);
+            self.right = self.toggles.is_down(3);
+            if !self.right {
+                self.legacy_block_suppressed = None;
+            }
+        }
+    }
+
     /// The built-in buttons' edges since the last poll, each firing its
     /// labeled action; Pause is Escape.
     fn touch_dispatch_buttons(&mut self, state: &PadState) {
@@ -490,9 +676,18 @@ impl Game<'_> {
         self.touch_play.controls.clear();
         self.touch_drain();
         self.touch_dispatch_buttons(&PadState::default());
+        for slot in 0..2 {
+            if self.touch_play.gesture[slot] {
+                let set_down = self.touch_play.gesture_set_down[slot];
+                self.touch_gesture_release(slot, set_down);
+            }
+        }
+        self.touch_play.gesture = [false; 2];
+        self.touch_play.gesture_set_down = [false; 2];
         self.touch_cancel_jump();
         self.touch_play.aim = None;
         self.touch_play.aim_tap = false;
+        self.touch_play.pending_aim = None;
     }
 
     /// The live facts the controls draw and hit-test by.
@@ -595,7 +790,9 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Button, PadState, TOUCH_BUTTONS, tap_trigger, touch_button_down};
+    use super::{
+        Button, PadState, TOUCH_BUTTONS, nearest_accepts_use, tap_trigger, touch_button_down,
+    };
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
 
     #[test]
@@ -604,6 +801,14 @@ mod tests {
         assert_eq!(tap_trigger(true, false), Some(1));
         assert_eq!(tap_trigger(false, true), None);
         assert_eq!(tap_trigger(false, false), Some(0));
+    }
+
+    #[test]
+    fn nearest_accepts_use_lets_nearest_entity_decide() {
+        assert!(!nearest_accepts_use(&[(2.0, false), (3.0, true)]));
+        assert!(nearest_accepts_use(&[(3.0, false), (2.0, true)]));
+        assert!(!nearest_accepts_use(&[]));
+        assert!(nearest_accepts_use(&[(1.0, true)]));
     }
 
     #[test]

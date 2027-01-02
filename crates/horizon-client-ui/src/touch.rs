@@ -106,6 +106,9 @@ pub struct TouchControls {
     /// A world hold is active this tick, and whether it uses the item.
     pub holding: bool,
     pub holding_use: bool,
+    /// Which triggers the on-screen buttons alone hold this poll (use, attack),
+    /// set by [`Self::poll_state`] before any world hold joins `triggers`.
+    pub button_triggers: [bool; 2],
     /// A button was pressed; the game plays the click and clears it.
     pub clicked: bool,
     pub chat_requested: bool,
@@ -558,6 +561,7 @@ impl TouchControls {
     /// sets [`Self::aim`], [`Self::holding`] and [`Self::holding_use`].
     pub fn poll_state(&mut self) -> PadState {
         let mut state = self.state().merge(&std::mem::take(&mut self.pending));
+        self.button_triggers = [state.triggers[0] > 0.0, state.triggers[1] > 0.0];
         self.aim = self.tap_aim.take();
         self.holding_use = false;
         self.holding = false;
