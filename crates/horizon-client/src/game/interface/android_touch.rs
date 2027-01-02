@@ -94,7 +94,8 @@ fn touch_button_down(state: &PadState, button: Button) -> bool {
 
 /// Whether a gesture press owns clearing the mapping when the trigger
 /// slot is released: it set the mapping down itself, or a button already
-/// owned the slot while the mapping is momentary (toggle off).
+/// owned the slot, counting a custom button bound to the mouse button,
+/// while the mapping is momentary (toggle off).
 fn gesture_owns_clear(was_down: bool, button_owners: usize, toggle_option: bool) -> bool {
     !was_down || (button_owners > 0 && !toggle_option)
 }
@@ -503,19 +504,36 @@ impl Game<'_> {
                 _ => None,
             }
             && !self.touch_play.actions.contains_key(action)
-            && self.touch_play.gesture_clear_on_release[slot]
         {
-            self.touch_play.gesture_clear_on_release[slot] = false;
-            let button = [MouseButton::Right, MouseButton::Left][slot];
-            if !self.mouse_mapping_held_elsewhere(button, Source::Touch) {
-                let idx = [3usize, 2][slot];
-                self.toggles.0[idx].set_down(false, false);
-                self.left = self.toggles.is_down(2);
-                self.right = self.toggles.is_down(3);
-                if !self.right {
-                    self.legacy_block_suppressed = None;
-                }
-            }
+            self.touch_apply_gesture_clear(slot, false);
+        }
+    }
+
+    /// A deferred gesture release left a momentary clear for the last
+    /// touch owner. `send_extras` is whether this route still owes the
+    /// extras release the gesture press sent.
+    fn touch_apply_gesture_clear(&mut self, slot: usize, send_extras: bool) {
+        if !self.touch_play.gesture_clear_on_release[slot] {
+            return;
+        }
+        let button = [MouseButton::Right, MouseButton::Left][slot];
+        let action = ["key.use", "key.attack"][slot];
+        if self.touch_holds_mouse(button) || self.touch_holds_action(action) {
+            return;
+        }
+        self.touch_play.gesture_clear_on_release[slot] = false;
+        if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
+            return;
+        }
+        if send_extras {
+            self.extras_mouse(button, false);
+        }
+        let idx = [3usize, 2][slot];
+        self.toggles.0[idx].set_down(false, false);
+        self.left = self.toggles.is_down(2);
+        self.right = self.toggles.is_down(3);
+        if !self.right {
+            self.legacy_block_suppressed = None;
         }
     }
 
@@ -593,6 +611,17 @@ impl Game<'_> {
         if !fire {
             return Ok(());
         }
+        let gesture = match button {
+            MouseButton::Left => Some(1usize),
+            MouseButton::Right => Some(0usize),
+            _ => None,
+        };
+        if down
+            && let Some(gslot) = gesture
+            && self.touch_play.gesture[gslot]
+        {
+            return Ok(());
+        }
         let playing = self.title.is_none() && self.screen == Screen::Playing;
         if extras
             && playing
@@ -604,6 +633,9 @@ impl Game<'_> {
         if !down || playing || !extras {
             self.mouse_mapping(button, down, Source::Touch)?;
         }
+        if !down && let Some(gslot) = gesture {
+            self.touch_apply_gesture_clear(gslot, !extras);
+        }
         Ok(())
     }
 
@@ -613,7 +645,8 @@ impl Game<'_> {
     /// the last release of the slot.
     fn touch_gesture_press(&mut self, slot: usize) -> bool {
         let action = ["key.use", "key.attack"][slot];
-        let button_owners = self.touch_play.actions.get(action).copied().unwrap_or(0);
+        let button_owners = self.touch_play.actions.get(action).copied().unwrap_or(0)
+            + self.touch_play.mouse[[1, 0][slot]];
         *self
             .touch_play
             .actions
@@ -646,8 +679,10 @@ impl Game<'_> {
 
     /// Momentary world-gesture release for a trigger slot: it ends the
     /// mapping only when no touch owner remains and no other source holds
-    /// it, so it never ends a hold another owner still has. `set_down` is
-    /// whether the gesture owns clearing the mapping at the last release.
+    /// it, so it never ends a hold another owner still has. A custom
+    /// button bound to the mouse button still holding defers the clear to
+    /// its release. `set_down` is whether the gesture owns clearing the
+    /// mapping at the last release.
     fn touch_gesture_release(&mut self, slot: usize, set_down: bool) {
         let action = ["key.use", "key.attack"][slot];
         let no_owner = match self.touch_play.actions.get_mut(action) {
@@ -669,6 +704,12 @@ impl Game<'_> {
         }
         self.touch_play.gesture_clear_on_release[slot] = false;
         let button = [MouseButton::Right, MouseButton::Left][slot];
+        if self.touch_holds_mouse(button) {
+            if set_down {
+                self.touch_play.gesture_clear_on_release[slot] = true;
+            }
+            return;
+        }
         if self.mouse_mapping_held_elsewhere(button, Source::Touch) {
             return;
         }
