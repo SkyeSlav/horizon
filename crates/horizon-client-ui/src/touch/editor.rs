@@ -334,9 +334,11 @@ impl Editor {
     }
 }
 
-/// The key picker's rows: unassigned first, then every mapping as an
-/// `action:` token grouped by category order, then every raw key. Labels
-/// are display names; tokens are what `set_custom_key` validates.
+/// The key picker's rows: unassigned first, then every mapping the action
+/// route can actually dispatch as an `action:` token grouped by category
+/// order (debug mappings are left out except the overlay, since the rest
+/// would fire their default key instead), then every raw key. Labels are
+/// display names; tokens are what `set_custom_key` validates.
 pub fn picker_entries() -> Vec<(String, String)> {
     let mut rows = vec![(
         crate::touch::UNASSIGNED.to_owned(),
@@ -344,7 +346,10 @@ pub fn picker_entries() -> Vec<(String, String)> {
     )];
     for category in crate::keybinds::CATEGORIES {
         for (name, _, cat) in crate::keybinds::all_mappings() {
-            if *cat == category {
+            if *cat == category
+                && crate::gamepad::route(name).is_some()
+                && (*cat != "debug" || name == "key.debug.overlay")
+            {
                 rows.push((
                     format!("action:{name}"),
                     crate::text::Text::translate(name, &[]).plain(),
@@ -500,6 +505,30 @@ mod tests {
         assert!(rows.iter().all(|(t, _)| CustomButton::valid_token(t)));
         assert!(rows.iter().any(|(t, _)| t == "action:key.jump"));
         assert!(rows.iter().any(|(t, _)| t == "key.keyboard.z"));
+    }
+
+    #[test]
+    fn picker_lists_only_dispatchable_mappings() {
+        let rows = picker_entries();
+        assert!(rows.iter().any(|(t, _)| t == "action:key.debug.overlay"));
+        for hidden in [
+            "action:key.debug.reloadChunk",
+            "action:key.debug.clearChat",
+            "action:key.debug.reloadResourcePacks",
+        ] {
+            assert!(
+                !rows.iter().any(|(t, _)| t == hidden),
+                "{hidden} must not be listed"
+            );
+        }
+        for (token, _) in &rows {
+            if let Some(name) = token.strip_prefix("action:") {
+                assert!(
+                    crate::gamepad::route(name).is_some(),
+                    "{name} has no gamepad route"
+                );
+            }
+        }
     }
 
     #[test]

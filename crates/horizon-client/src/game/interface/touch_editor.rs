@@ -262,14 +262,6 @@ impl Game<'_> {
         if let Some(state) = &mut self.touch_editor_state {
             state.cap_notice = false;
         }
-        if right {
-            if let Some(state) = &mut self.touch_editor_state {
-                state.editor.reset_selected(&mut self.touch_settings);
-                state.edited = true;
-            }
-            self.save_touch_settings();
-            return;
-        }
         let cursor = self.cursor.input();
         if self
             .touch_editor_state
@@ -279,6 +271,14 @@ impl Game<'_> {
             if let Some(state) = &mut self.touch_editor_state {
                 state.picker_press = Some(cursor);
             }
+            return;
+        }
+        if right {
+            if let Some(state) = &mut self.touch_editor_state {
+                state.editor.reset_selected(&mut self.touch_settings);
+                state.edited = true;
+            }
+            self.save_touch_settings();
             return;
         }
         for (i, &(x, y, bw)) in buttons(self.gui_size()).iter().enumerate() {
