@@ -140,7 +140,7 @@ impl PlayTouch {
     /// A tap trigger for `slot` at `aim`: true when it may dispatch
     /// now, false when an earlier tap click is still queued and this
     /// tap waits in `tap_queue` with its own aim.
-    fn dispatch_tap(&mut self, slot: usize, aim: [f32; 2], fov: f32) -> bool {
+    fn queue_tap(&mut self, slot: usize, aim: [f32; 2], fov: f32) -> bool {
         if self.aim_tap {
             self.tap_queue.push_back((slot, aim, fov));
             false
@@ -361,7 +361,7 @@ impl Game<'_> {
                 } else {
                     self.touch_play.aim_fov
                 };
-                if self.touch_play.dispatch_tap(slot, tap_aim, tap_fov) {
+                if self.touch_play.queue_tap(slot, tap_aim, tap_fov) {
                     tap_slot = Some(slot);
                 } else {
                     // Queued with its own aim; it is not live aim, so
@@ -728,6 +728,19 @@ impl Game<'_> {
             }
         }
         if !fire {
+            // A release that only drops one of several mouse owners can
+            // still be the last bound-key owner a deferred gesture clear
+            // waits for, when the remaining owner is a stale action one.
+            if !down {
+                let gesture = match button {
+                    MouseButton::Left => Some(1usize),
+                    MouseButton::Right => Some(0usize),
+                    _ => None,
+                };
+                if let Some(gslot) = gesture {
+                    self.touch_apply_gesture_clear(gslot, !extras);
+                }
+            }
             return Ok(());
         }
         let gesture = match button {
@@ -1022,10 +1035,12 @@ mod tests {
 
     #[test]
     fn second_tap_waits_for_first_click() {
-        let mut touch = PlayTouch::default();
-        touch.aim = Some([0.25, 0.5]);
-        assert!(touch.dispatch_tap(0, [0.25, 0.5], 70.0));
-        assert!(!touch.dispatch_tap(1, [0.75, 0.5], 80.0));
+        let mut touch = PlayTouch {
+            aim: Some([0.25, 0.5]),
+            ..Default::default()
+        };
+        assert!(touch.queue_tap(0, [0.25, 0.5], 70.0));
+        assert!(!touch.queue_tap(1, [0.75, 0.5], 80.0));
         assert_eq!(touch.aim, Some([0.25, 0.5]));
         assert_eq!(touch.consumed_tap(), Some((1, [0.75, 0.5], 80.0)));
         assert_eq!(touch.aim, Some([0.75, 0.5]));
