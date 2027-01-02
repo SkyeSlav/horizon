@@ -18,7 +18,7 @@ use horizon_client::actions::Action;
 use horizon_client::first_person::Hand;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
-use horizon_client_ui::touch::{TouchControls, projectile_crosshair};
+use horizon_client_ui::touch::{TouchControls, crosshair_aimed};
 #[cfg(target_os = "android")]
 use horizon_client_ui::touch::{camera_delta, hotbar_slot};
 use std::collections::HashMap;
@@ -52,6 +52,11 @@ pub(super) struct PlayTouch {
     /// keeps `aim` until consumed, then this takes over.
     pending_aim: Option<[f32; 2]>,
     pending_aim_fov: f32,
+    /// World taps that landed while an earlier tap click was still
+    /// queued, each with its own aim and field of view, dispatched in
+    /// tap order as earlier clicks are consumed so no click acts at
+    /// another tap's aim.
+    tap_queue: std::collections::VecDeque<(usize, [f32; 2], f32)>,
     /// A committed world hold dispatched momentarily, per trigger slot
     /// (use, attack), and whether the gesture owns clearing the mapping
     /// at the last release, not only whether its press set it down.
@@ -69,6 +74,11 @@ pub(super) struct PlayTouch {
     /// this one finger's release would remove another's hold.
     keys: HashMap<KeyCode, usize>,
     mouse: [usize; 2],
+    /// Action owners per trigger slot (use, attack) whose press did not
+    /// dispatch, because another owner already held the action: their
+    /// release must not dispatch either, or it would decrement a mouse
+    /// owner a bound-key button registered and clear its hold early.
+    action_unregistered: [usize; 2],
 }
 
 /// The labeled action each built-in touch button fires, whatever the
@@ -118,6 +128,41 @@ fn nearest_accepts_use(candidates: &[(f64, bool)]) -> bool {
         .iter()
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .is_some_and(|&(_, accepts)| accepts)
+}
+
+impl PlayTouch {
+    /// A tap trigger for `slot` at `aim`: true when it may dispatch
+    /// now, false when an earlier tap click is still queued and this
+    /// tap waits in `tap_queue` with its own aim.
+    fn dispatch_tap(&mut self, slot: usize, aim: [f32; 2], fov: f32) -> bool {
+        if self.aim_tap {
+            self.tap_queue.push_back((slot, aim, fov));
+            false
+        } else {
+            self.aim_tap = true;
+            true
+        }
+    }
+
+    /// The tick consumed the queued tap click. Returns the next queued
+    /// tap to dispatch now, with `aim` already moved to its point, or
+    /// None when the queue is empty and live aim takes over.
+    fn consumed_tap(&mut self) -> Option<(usize, [f32; 2], f32)> {
+        if !self.aim_tap {
+            return None;
+        }
+        if let Some((slot, aim, fov)) = self.tap_queue.pop_front() {
+            self.aim = Some(aim);
+            self.aim_fov = fov;
+            return Some((slot, aim, fov));
+        }
+        self.aim_tap = false;
+        if let Some(aim) = self.pending_aim.take() {
+            self.aim = Some(aim);
+            self.aim_fov = self.pending_aim_fov;
+        }
+        None
+    }
 }
 
 impl Game<'_> {
@@ -281,21 +326,10 @@ impl Game<'_> {
             self.touch_play.controls.holding_use,
         );
         if holding && !holding_use {
-            let swapped = self.touch_play.pending_aim.is_some();
-            if swapped {
-                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
-                std::mem::swap(
-                    &mut self.touch_play.aim_fov,
-                    &mut self.touch_play.pending_aim_fov,
-                );
-            }
+            let swapped = self.touch_swap_pending_aim();
             let accepts = self.touch_entity_accepts_use();
             if swapped {
-                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
-                std::mem::swap(
-                    &mut self.touch_play.aim_fov,
-                    &mut self.touch_play.pending_aim_fov,
-                );
+                self.touch_swap_pending_aim();
             }
             if accepts {
                 self.touch_play.controls.latch_use();
@@ -303,27 +337,31 @@ impl Game<'_> {
         }
         let mut tap_slot = None;
         if let Some(held_use) = self.touch_play.controls.take_tap() {
-            let swapped = self.touch_play.pending_aim.is_some();
-            if swapped {
-                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
-                std::mem::swap(
-                    &mut self.touch_play.aim_fov,
-                    &mut self.touch_play.pending_aim_fov,
-                );
-            }
+            let swapped = self.touch_swap_pending_aim();
             self.ask_crosshair();
             let entity_targeted = self.entity_targeted() && self.using.is_none();
             let triggered = tap_trigger(entity_targeted, held_use);
             if swapped {
-                std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
-                std::mem::swap(
-                    &mut self.touch_play.aim_fov,
-                    &mut self.touch_play.pending_aim_fov,
-                );
+                self.touch_swap_pending_aim();
             }
             if let Some(slot) = triggered {
-                tap_slot = Some(slot);
-                self.touch_play.aim_tap = true;
+                let tap_aim = self
+                    .touch_play
+                    .pending_aim
+                    .or(self.touch_play.aim)
+                    .unwrap_or([0.5, 0.5]);
+                let tap_fov = if pending_aim_stored {
+                    self.touch_play.pending_aim_fov
+                } else {
+                    self.touch_play.aim_fov
+                };
+                if self.touch_play.dispatch_tap(slot, tap_aim, tap_fov) {
+                    tap_slot = Some(slot);
+                } else {
+                    // Queued with its own aim; it is not live aim, so
+                    // the first tap's consume must not promote it.
+                    self.touch_play.pending_aim = None;
+                }
             } else if pending_aim_stored {
                 self.touch_play.pending_aim = None;
             }
@@ -436,27 +474,42 @@ impl Game<'_> {
         }
     }
 
-    /// The tick consumed the queued tap click: clear `aim_tap`, promote any
-    /// live aim seen while it was queued, and keep `aim`. A tap click is
-    /// one-shot, and aim stays until the tick consumes the queued click so
-    /// it acts where the finger tapped, then live aim takes over. The next
-    /// poll drops `aim` once no tap is queued.
+    /// Swap the queued tap aim with the live aim seen while it was
+    /// queued, so a classification reads the live finger; true when a
+    /// swap happened and the caller must swap back.
+    fn touch_swap_pending_aim(&mut self) -> bool {
+        if self.touch_play.pending_aim.is_none() {
+            return false;
+        }
+        std::mem::swap(&mut self.touch_play.aim, &mut self.touch_play.pending_aim);
+        std::mem::swap(
+            &mut self.touch_play.aim_fov,
+            &mut self.touch_play.pending_aim_fov,
+        );
+        true
+    }
+
+    /// The tick consumed the queued tap click: a queued later tap
+    /// dispatches here with its own aim, else live aim seen while it was
+    /// queued promotes and `aim_tap` clears. A tap click is one-shot,
+    /// and aim stays until the tick consumes the queued click so it acts
+    /// where the finger tapped, then live aim takes over. The next poll
+    /// drops `aim` once no tap is queued.
     pub(in crate::game) fn touch_aim_consumed(&mut self) {
-        if self.touch_play.aim_tap {
-            self.touch_play.aim_tap = false;
-            if let Some(aim) = self.touch_play.pending_aim.take() {
-                self.touch_play.aim = Some(aim);
-                self.touch_play.aim_fov = self.touch_play.pending_aim_fov;
-            }
+        if let Some((slot, _, _)) = self.touch_play.consumed_tap() {
+            // Dispatch the next tap now; its click queues for the next
+            // tick and acts at its own aim, which consumed_tap kept.
+            let set_down = self.touch_gesture_press(slot);
+            self.touch_gesture_release(slot, set_down);
         }
     }
 
     /// Whether the crosshair draws: always without touch-driven play, and
-    /// with touch only for crosshair schemes or projectile items.
+    /// with touch only for crosshair schemes or crosshair-aimed items.
     pub(in crate::game) fn touch_crosshair_shown(&self) -> bool {
         !self.touch_play_active()
             || self.touch_settings.crosshair()
-            || self.touch_play.controls.projectile_crosshair
+            || self.touch_play.controls.crosshair_aimed
     }
 
     /// Whether a touch button, built-in or custom, holds `action` now.
@@ -471,6 +524,13 @@ impl Game<'_> {
     /// activators) do nothing in `pad_action_from`; the count here is
     /// what `input_holds` reads for them.
     fn touch_action(&mut self, action: &str, down: bool) {
+        let slot = match action {
+            "key.use" => Some(0usize),
+            "key.attack" => Some(1usize),
+            _ => None,
+        };
+        let mut dispatch = true;
+        let mut owner_released = false;
         let fire = if down {
             let owners = self
                 .touch_play
@@ -483,10 +543,12 @@ impl Game<'_> {
             match self.touch_play.actions.get_mut(action) {
                 Some(owners) if *owners > 1 => {
                     *owners -= 1;
+                    owner_released = true;
                     false
                 }
                 Some(_) => {
                     self.touch_play.actions.remove(action);
+                    owner_released = true;
                     true
                 }
                 // A release with no press on record still reaches the
@@ -494,15 +556,28 @@ impl Game<'_> {
                 None => true,
             }
         };
-        if fire && let Err(e) = self.pad_action_from(action, down, Source::Touch) {
+        if down
+            && let Some(s) = slot
+            && !fire
+        {
+            self.touch_play.action_unregistered[s] += 1;
+        }
+        if !down
+            && let Some(s) = slot
+            && owner_released
+            && self.touch_play.action_unregistered[s] > 0
+        {
+            self.touch_play.action_unregistered[s] -= 1;
+            dispatch = false;
+        }
+        if fire
+            && dispatch
+            && let Err(e) = self.pad_action_from(action, down, Source::Touch)
+        {
             log::warn!("Horizon: touch action {action}: {e}");
         }
         if !down
-            && let Some(slot) = match action {
-                "key.use" => Some(0usize),
-                "key.attack" => Some(1usize),
-                _ => None,
-            }
+            && let Some(slot) = slot
             && !self.touch_play.actions.contains_key(action)
         {
             self.touch_apply_gesture_clear(slot, false);
@@ -767,9 +842,11 @@ impl Game<'_> {
         self.touch_play.gesture = [false; 2];
         self.touch_play.gesture_set_down = [false; 2];
         self.touch_play.gesture_clear_on_release = [false; 2];
+        self.touch_play.action_unregistered = [0; 2];
         self.touch_cancel_jump();
         self.touch_play.aim = None;
         self.touch_play.aim_tap = false;
+        self.touch_play.tap_queue.clear();
         self.touch_play.pending_aim = None;
     }
 
@@ -787,7 +864,7 @@ impl Game<'_> {
                 .is_some_and(|stack| &*stack.item == "minecraft:shield");
         let controls = &mut self.touch_play.controls;
         controls.shield_available = shield;
-        controls.projectile_crosshair = held.is_some_and(projectile_crosshair);
+        controls.crosshair_aimed = held.is_some_and(crosshair_aimed);
         controls.sneaking = self.keys.held(Action::Sneak);
         controls.mounted = self.riding.is_some();
         controls.swimming = self
@@ -874,8 +951,8 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Button, PadState, TOUCH_BUTTONS, gesture_owns_clear, nearest_accepts_use, tap_trigger,
-        touch_button_down,
+        Button, PadState, PlayTouch, TOUCH_BUTTONS, gesture_owns_clear, nearest_accepts_use,
+        tap_trigger, touch_button_down,
     };
     use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
 
@@ -895,6 +972,20 @@ mod tests {
         assert_eq!(tap_trigger(true, false), Some(1));
         assert_eq!(tap_trigger(false, true), None);
         assert_eq!(tap_trigger(false, false), Some(0));
+    }
+
+    #[test]
+    fn second_tap_waits_with_its_own_aim() {
+        let mut touch = PlayTouch::default();
+        touch.aim = Some([0.25, 0.5]);
+        assert!(touch.dispatch_tap(0, [0.25, 0.5], 70.0));
+        assert!(!touch.dispatch_tap(1, [0.75, 0.5], 80.0));
+        assert_eq!(touch.aim, Some([0.25, 0.5]));
+        assert_eq!(touch.consumed_tap(), Some((1, [0.75, 0.5], 80.0)));
+        assert_eq!(touch.aim, Some([0.75, 0.5]));
+        assert!(touch.aim_tap);
+        assert_eq!(touch.consumed_tap(), None);
+        assert!(!touch.aim_tap);
     }
 
     #[test]

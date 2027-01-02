@@ -106,7 +106,7 @@ fn fixed_joystick_dpad_and_buttons_win_over_the_dynamic_strip() {
 fn projectiles_aim_short_taps_at_the_crosshair() {
     let mut t = TouchControls::default();
     t.settings.mode = Mode::Tap;
-    t.projectile_crosshair = true;
+    t.crosshair_aimed = true;
     t.hold_uses_item = true;
     t.update(1, [0.6, 0.4], true, false);
     t.update(1, [0.6, 0.4], false, true);

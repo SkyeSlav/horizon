@@ -17,8 +17,8 @@ pub mod editor;
 pub mod holds;
 pub mod layout;
 pub use aim::{
-    attack_indicator, camera_delta, hotbar_slot, item_places_entity_on_tap, item_uses_on_tap,
-    projectile_crosshair, screen_direction,
+    attack_indicator, camera_delta, crosshair_aimed, hotbar_slot, item_places_entity_on_tap,
+    item_uses_on_tap, screen_direction,
 };
 pub use custom::CustomButton;
 pub use draw::label;
@@ -73,8 +73,8 @@ pub struct TouchControls {
     pub settings: Settings,
     /// The game needs the crosshair whatever the scheme.
     pub force_crosshair: bool,
-    /// The held item is aimed along the crosshair ([`projectile_crosshair`]).
-    pub projectile_crosshair: bool,
+    /// The held item acts along the crosshair ([`crosshair_aimed`]).
+    pub crosshair_aimed: bool,
     /// The player has a shield, so the shield button may show.
     pub shield_available: bool,
     /// Only the shortcut buttons (chat, pause, settings, F3, F5): a keyboard
@@ -372,7 +372,7 @@ impl TouchControls {
 
     /// The aim point of a world action: the crosshair, or where the finger is.
     fn aim_at(&self, point: [f32; 2]) -> [f32; 2] {
-        if self.settings.crosshair() || self.projectile_crosshair {
+        if self.settings.crosshair() || self.crosshair_aimed {
             [0.5, 0.5]
         } else {
             point
