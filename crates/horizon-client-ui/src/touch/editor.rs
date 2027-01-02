@@ -348,7 +348,7 @@ pub fn picker_entries() -> Vec<(String, String)> {
         for (name, _, cat) in crate::keybinds::all_mappings() {
             if *cat == category
                 && crate::gamepad::route(name).is_some()
-                && (*cat != "debug" || name == "key.debug.overlay")
+                && (*cat != "debug" || *name == "key.debug.overlay")
             {
                 rows.push((
                     format!("action:{name}"),
