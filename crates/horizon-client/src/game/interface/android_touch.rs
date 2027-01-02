@@ -975,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn second_tap_waits_with_its_own_aim() {
+    fn second_tap_waits_for_first_click() {
         let mut touch = PlayTouch::default();
         touch.aim = Some([0.25, 0.5]);
         assert!(touch.dispatch_tap(0, [0.25, 0.5], 70.0));
