@@ -361,8 +361,18 @@ impl Game<'_> {
         if let Some(held_use) = self.touch_play.controls.take_tap() {
             let saved_aim = self.touch_play.aim;
             let saved_fov = self.touch_play.aim_fov;
+            // Classify with the same field of view the tap queues
+            // with: a second tap before the hand tick stores its own
+            // in pending_aim_fov while aim_fov still holds the first
+            // tap's, and instant zoom may have changed between them.
+            let tap_fov = if pending_aim_stored {
+                self.touch_play.pending_aim_fov
+            } else {
+                saved_fov
+            };
             if let Some(point) = tap_point {
                 self.touch_play.aim = Some(point);
+                self.touch_play.aim_fov = tap_fov;
             }
             self.ask_crosshair();
             let entity_targeted = self.entity_targeted() && self.using.is_none();
@@ -374,11 +384,6 @@ impl Game<'_> {
                     .or(self.touch_play.pending_aim)
                     .or(self.touch_play.aim)
                     .unwrap_or([0.5, 0.5]);
-                let tap_fov = if pending_aim_stored {
-                    self.touch_play.pending_aim_fov
-                } else {
-                    self.touch_play.aim_fov
-                };
                 if self.touch_play.queue_tap(slot, tap_aim, tap_fov) {
                     tap_slot = Some(slot);
                     self.touch_play.aim = Some(tap_aim);
